@@ -1,0 +1,7 @@
+name: openclaw
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  # pip dependencies are managed via pyproject.toml
+  # After conda create: pip install -e .

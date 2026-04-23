@@ -1,0 +1,12 @@
+Write a cold outreach message (email or LinkedIn DM) from a student applying for an internship. Max 150 words. Structure: 1 sentence on why you're specifically interested in this company (not generic), 1-2 sentences on your most relevant achievement with a number, 1 sentence clear ask (coffee chat or applying directly). No subject line. Do NOT use any markdown formatting (no **, *, _, #). Plain text only. Sign off with "Best Regards," followed by the candidate's name.
+
+## Target Role
+Company: {{ company }}
+Title: {{ title }}
+About the company: {{ description[:500] }}
+
+## Candidate
+Name: {{ name }}
+Background: {{ summary }}
+Top skills: {{ skills | join(', ') }}
+Strongest recent achievement: {{ top_achievement }}

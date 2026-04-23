@@ -1,0 +1,493 @@
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+
+def _make_update(user_id=12345):
+    user = MagicMock(id=user_id)
+    msg = MagicMock()
+    msg.reply_text = AsyncMock(return_value=MagicMock(edit_text=AsyncMock()))
+    update = MagicMock(effective_user=user, message=msg)
+    update.message.reply_text = msg.reply_text
+    return update
+
+
+def _make_context(args=None):
+    ctx = MagicMock()
+    ctx.args = args or []
+    return ctx
+
+
+def _make_callback_update(data="pending-id", user_id=12345):
+    user = MagicMock(id=user_id)
+    query = MagicMock()
+    query.data = data
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    update = MagicMock(effective_user=user, callback_query=query)
+    return update
+
+
+@pytest.mark.asyncio
+async def test_pack_command_missing_arg():
+    from claw.notify.handlers import pack_command
+
+    update = _make_update()
+    context = _make_context(args=[])
+    with patch("claw.notify.handlers.settings") as mock_settings:
+        mock_settings.telegram_allowed_user_id = 12345
+        await pack_command(update, context)
+    update.message.reply_text.assert_called_once()
+    call_args = update.message.reply_text.call_args[0][0]
+    assert "Usage" in call_args
+
+
+@pytest.mark.asyncio
+async def test_pack_command_no_profile():
+    from claw.notify.handlers import pack_command
+
+    update = _make_update()
+    context = _make_context(args=["abc123"])
+    sent_msg = MagicMock(edit_text=AsyncMock())
+    update.message.reply_text = AsyncMock(return_value=sent_msg)
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_session.scalar = AsyncMock(return_value=None)
+    mock_session.get = AsyncMock(return_value=None)
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await pack_command(update, context)
+
+    sent_msg.edit_text.assert_called_once()
+    assert (
+        "profile" in sent_msg.edit_text.call_args[0][0].lower()
+        or "No profile" in sent_msg.edit_text.call_args[0][0]
+    )
+
+
+@pytest.mark.asyncio
+async def test_apply_command_missing_arg():
+    from claw.notify.handlers import apply_command
+
+    update = _make_update()
+    context = _make_context(args=[])
+    with patch("claw.notify.handlers.settings") as mock_settings:
+        mock_settings.telegram_allowed_user_id = 12345
+        await apply_command(update, context)
+    update.message.reply_text.assert_called_once()
+    assert "Usage" in update.message.reply_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_apply_command_job_not_found():
+    from claw.notify.handlers import apply_command
+
+    update = _make_update()
+    context = _make_context(args=["nonexistent-id"])
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_session.get = AsyncMock(return_value=None)
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await apply_command(update, context)
+
+    update.message.reply_text.assert_called_once()
+    assert "not found" in update.message.reply_text.call_args[0][0].lower()
+
+
+@pytest.mark.asyncio
+async def test_followups_command_no_results():
+    from claw.notify.handlers import followups_command
+
+    update = _make_update()
+    context = _make_context()
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_result = MagicMock()
+    mock_result.all = MagicMock(return_value=[])
+    mock_session.execute = AsyncMock(return_value=mock_result)
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await followups_command(update, context)
+
+    update.message.reply_text.assert_called_once()
+    call_text = update.message.reply_text.call_args[0][0]
+    assert "caught up" in call_text.lower() or "no follow" in call_text.lower()
+
+
+@pytest.mark.asyncio
+async def test_followups_command_includes_waiting_reply(db_session):
+    from claw.models import Job, Submission, SubmissionStatus
+    from claw.notify.handlers import followups_command
+
+    update = _make_update()
+    context = _make_context()
+
+    job = Job(
+        company="Acme",
+        title="Intern",
+        link="https://example.com/jobs/1",
+        canonical_link_hash="hash-followup-waiting",
+        dedupe_fingerprint="acme|intern|remote",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(
+        Submission(
+            job_id=job.id,
+            status=SubmissionStatus.waiting_reply,
+            applied_at=datetime.utcnow() - timedelta(days=7),
+            follow_up_due=datetime.utcnow() - timedelta(days=1),
+            last_action_at=datetime.utcnow() - timedelta(days=2),
+        )
+    )
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *args):
+            return False
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", side_effect=lambda: _FakeGS()),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await followups_command(update, context)
+
+    update.message.reply_text.assert_awaited_once()
+    sent_text = update.message.reply_text.await_args.args[0]
+    assert "Acme" in sent_text
+    assert "waiting\\_reply" in sent_text
+
+
+@pytest.mark.asyncio
+async def test_digest_command_counts_followup1_due_items(db_session):
+    from claw.models import Job, Submission, SubmissionStatus
+    from claw.notify.handlers import digest_command
+
+    update = _make_update()
+    context = _make_context()
+
+    job = Job(
+        company="Bravo",
+        title="ML Intern",
+        link="https://example.com/jobs/2",
+        canonical_link_hash="hash-followup-f1",
+        dedupe_fingerprint="bravo|mlintern|remote",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(
+        Submission(
+            job_id=job.id,
+            status=SubmissionStatus.followup_1_sent,
+            applied_at=datetime.utcnow() - timedelta(days=14),
+            follow_up_due=datetime.utcnow() - timedelta(hours=3),
+            last_action_at=datetime.utcnow() - timedelta(days=7),
+        )
+    )
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *args):
+            return False
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", side_effect=lambda: _FakeGS()),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await digest_command(update, context)
+
+    update.message.reply_text.assert_awaited_once()
+    sent_text = update.message.reply_text.await_args.args[0]
+    assert "1 follow\\-up due today" in sent_text
+
+
+@pytest.mark.asyncio
+async def test_list_command_shows_filter_buttons():
+    from claw.notify.handlers import list_command
+
+    update = _make_update()
+    context = _make_context()
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_result = MagicMock()
+    mock_result.all = MagicMock(return_value=[])
+    mock_session.execute = AsyncMock(return_value=mock_result)
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await list_command(update, context)
+
+    assert update.message.reply_text.await_count == 2
+    first_call = update.message.reply_text.await_args_list[0]
+    first_markup = first_call.kwargs["reply_markup"]
+    callback_ids = [button.callback_data for row in first_markup.inline_keyboard for button in row]
+    assert "list_filter:discovered" in callback_ids
+    assert "list_filter:submitted" in callback_ids
+    second_text = update.message.reply_text.await_args_list[1].args[0]
+    assert "No jobs" in second_text
+
+
+@pytest.mark.asyncio
+async def test_send_list_results_materials_ready_shows_saved_pack():
+    from claw.notify.handlers import _send_list_results
+
+    reply_text = AsyncMock()
+    job = SimpleNamespace(
+        id="job-1",
+        company="Acme",
+        title="ML Intern",
+        location="Remote",
+        link="https://example.com/job-1",
+    )
+    score = SimpleNamespace(
+        total=82.0,
+        skill_match=30.0,
+        preference=18.0,
+        internship_suitability=20.0,
+        ease_of_application=6.0,
+        freshness=5.0,
+        referral_potential=3.0,
+        reasoning="Strong fit",
+    )
+    workflow = SimpleNamespace(
+        stage="materials_ready",
+        snoozed_until=None,
+        notes='{"summary":"Great match for LLM work.","bullets":["Built X","Shipped Y"],"outreach":"Hi team"}',
+    )
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_result = MagicMock()
+    mock_result.all = MagicMock(return_value=[(job, score, workflow)])
+    mock_session.execute = AsyncMock(return_value=mock_result)
+
+    with patch("claw.notify.handlers.get_session", return_value=mock_session):
+        await _send_list_results(reply_text, "materials_ready")
+
+    reply_text.assert_awaited_once()
+    text = reply_text.await_args.args[0]
+    assert "Great match for LLM work" in text
+    assert "Built X" in text
+    assert "Hi team" in text
+
+
+def test_build_scheduler_returns_scheduler():
+    from unittest.mock import MagicMock
+
+    from claw.scheduler.jobs import build_scheduler
+
+    app = MagicMock()
+    scheduler = build_scheduler(app)
+    assert scheduler is not None
+    job_ids = [job.id for job in scheduler.get_jobs()]
+    assert "daily_digest" in job_ids
+    assert "followup_scan" in job_ids
+    assert "yc_ingest_0930" in job_ids
+    assert "yc_ingest_1400" in job_ids
+    assert "yc_ingest_2000" in job_ids
+    assert str(scheduler.get_job("yc_ingest_0930").trigger) == "cron[hour='9', minute='30']"
+    assert str(scheduler.get_job("yc_ingest_1400").trigger) == "cron[hour='14', minute='0']"
+    assert str(scheduler.get_job("yc_ingest_2000").trigger) == "cron[hour='20', minute='0']"
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+
+
+def test_job_keyboard_shows_expected_discovered_actions():
+    from claw.models import JobStage
+    from claw.notify.handlers import _job_keyboard
+
+    keyboard = _job_keyboard("job-abc", stage=JobStage.discovered)
+
+    callback_ids = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+    assert callback_ids == ["shortlist:job-abc", "skip:job-abc", "snooze:job-abc"]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_callback_expired_pending_id():
+    from claw.notify.callbacks import dispatch_callback
+
+    update = _make_callback_update(data="pending-123")
+    context = _make_context()
+
+    with (
+        patch("claw.notify.callbacks.settings") as mock_settings,
+        patch("claw.notify.callbacks.resolve_pending_action", new=AsyncMock(return_value=None)),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        mock_settings.follow_up_days = 6
+        await dispatch_callback(update, context)
+
+    update.callback_query.answer.assert_called_once()
+    update.callback_query.edit_message_text.assert_called_once()
+    assert "expired" in update.callback_query.edit_message_text.call_args[0][0].lower()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_callback_list_filter():
+    from claw.notify.callbacks import dispatch_callback
+
+    update = _make_callback_update(data="list_filter:submitted")
+    update.callback_query.message = MagicMock(reply_text=AsyncMock())
+    context = _make_context()
+
+    with (
+        patch("claw.notify.callbacks.settings") as mock_settings,
+        patch("claw.notify.callbacks._send_list_results", new=AsyncMock()) as mock_send,
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        mock_settings.follow_up_days = 6
+        await dispatch_callback(update, context)
+
+    update.callback_query.answer.assert_called_once()
+    update.callback_query.edit_message_text.assert_called_once()
+    mock_send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_command_blocked_wrong_stage():
+    """apply_command must reject jobs not at materials_ready stage."""
+    from types import SimpleNamespace
+
+    from claw.models import JobStage
+    from claw.notify.handlers import apply_command
+
+    update = _make_update()
+    context = _make_context(args=["job-123"])
+
+    mock_job = SimpleNamespace(id="job-123", company="Acme", title="Intern")
+    mock_wf = SimpleNamespace(stage=JobStage.discovered)
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_session.get = AsyncMock(return_value=mock_job)
+    mock_session.scalar = AsyncMock(side_effect=[mock_wf, None])
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await apply_command(update, context)
+
+    update.message.reply_text.assert_called_once()
+    msg = update.message.reply_text.call_args[0][0]
+    assert "materials_ready" in msg
+
+
+@pytest.mark.asyncio
+async def test_pack_command_blocked_on_discovered_job():
+    """pack_command must reject a discovered job (shortlist first)."""
+    from types import SimpleNamespace
+
+    from claw.models import JobStage
+    from claw.notify.handlers import pack_command
+
+    update = _make_update()
+    context = _make_context(args=["job-456"])
+    sent_msg = MagicMock(edit_text=AsyncMock())
+    update.message.reply_text = AsyncMock(return_value=sent_msg)
+
+    mock_profile = SimpleNamespace(
+        resume_path="resume/master_resume.yaml",
+        skill_keywords=["Python"],
+        preferred_roles=[],
+        preferred_locations=[],
+        startup_themes=[],
+    )
+    mock_job = SimpleNamespace(
+        id="job-456",
+        company="Acme",
+        title="Intern",
+        description="Build things.",
+        location="Remote",
+        extracted_skills=["Python"],
+    )
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_wf = SimpleNamespace(stage=JobStage.discovered)
+    mock_session.scalar = AsyncMock(side_effect=[mock_profile, mock_wf])
+    mock_session.get = AsyncMock(return_value=mock_job)
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await pack_command(update, context)
+
+    sent_msg.edit_text.assert_called_once()
+    last_call = sent_msg.edit_text.call_args[0][0]
+    assert "Shortlist" in last_call or "shortlisted" in last_call
+
+
+@pytest.mark.asyncio
+async def test_apply_command_confirm_button_uses_pending_id():
+    from claw.models import JobStage
+    from claw.notify.handlers import apply_command
+
+    update = _make_update()
+    context = _make_context(args=["job-789"])
+
+    mock_job = SimpleNamespace(id="job-789", company="Acme", title="Intern")
+    mock_wf = SimpleNamespace(stage=JobStage.materials_ready)
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_session.get = AsyncMock(return_value=mock_job)
+    mock_session.scalar = AsyncMock(side_effect=[mock_wf, None])
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+        patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(return_value=SimpleNamespace(id="pending-confirm")),
+        ),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await apply_command(update, context)
+
+    reply_markup = update.message.reply_text.call_args.kwargs["reply_markup"]
+    confirm_button = reply_markup.inline_keyboard[0][0]
+    cancel_button = reply_markup.inline_keyboard[0][1]
+    assert confirm_button.callback_data == "pending-confirm"
+    assert cancel_button.callback_data == "cancel:pending-confirm"

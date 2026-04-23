@@ -1,0 +1,154 @@
+# OpenClaw — master resume seed
+# Read ONCE on /start (if no DB profile exists).
+# After seeding, DB row is authoritative. Edit via /profile set or /profile reseed.
+
+# --- Personal ---
+name: "Ritam Ghosh"
+email: "ritamdotghosh@gmail.com"
+phone: "+91 8961883608"
+github: "https://github.com/ritamgh"
+linkedin: "https://linkedin.com/in/ritam-ghosh-dev"
+summary: >
+  3rd-year B.Tech AI student at SRM University, Chennai with production
+  experience building multi-agent LLM systems and computer vision pipelines.
+  Experienced with LangGraph, RAG, and real-world deployment at scale.
+
+# --- Education ---
+education:
+  - institution: "SRM Institute of Science & Technology, KTR Campus, Chennai"
+    degree: "Bachelors of Technology"
+    field: "Artificial Intelligence"
+    period: "Aug 2023 -- May 2027"
+    gpa: "8.83"
+
+# --- Experience ---
+experience:
+  - company: "NETMONASTERY Inc."
+    role: "AI/ML Intern"
+    period: "Oct 2025 -- April 2026"
+    bullets:
+      - "Developed B Copilot, a production-grade multi-agent GenAI system (LangGraph + GPT-4.1) that lets non-technical analysts inspect cybersecurity logs and endpoints in plain English with end-to-end pipeline latency under 40 seconds."
+      - "Designed a LangGraph StateGraph with 5 intelligent routing pipelines (NL→DQL, SQL→DQL, result enrichment, Endpoint Manager, general queries) with security guardrails to prevent jailbreak attempts."
+      - "Implemented entity resolution, stream/action mapping, async DNIF API polling, and osquery generation as independent agent nodes for modular and fault-tolerant query execution."
+      - "Enforced structured LLM outputs via Pydantic schemas, improving determinism and reliability of agent responses."
+      - "Integrated LangSmith observability and tracing; built custom session manager for multi-turn conversational context."
+
+# --- Projects ---
+projects:
+  - name: "Industrial Computer Vision Safety Monitoring System -- Renault Nissan"
+    tags: ["Computer Vision", "Real-World Deployment"]
+    bullets:
+      - "Developed and deployed a YOLOv8-based monitoring system using PyTorch, OpenCV, and Roboflow to automate safety compliance monitoring in manufacturing environments."
+      - "Engineered a Flask backend and monitoring dashboard for real-time video inference and violation detection."
+      - "Built detection pipelines for food wastage monitoring (91.8% accuracy) and PPE safety compliance (85.2% accuracy)."
+      - "Automated alerting and reporting pipelines, reducing manual inspection workload."
+
+  - name: "Predictive Maintenance System -- Chennai Metro Rail Limited"
+    tags: ["Machine Learning", "Industry Collaboration"]
+    bullets:
+      - "Designed a predictive maintenance model using operational and sensor data to forecast potential infrastructure failures."
+      - "Applied Boosting algorithms and Neural Networks, achieving 97% prediction accuracy."
+      - "Constructed feature engineering pipelines and proposed data-driven maintenance scheduling."
+
+  - name: "Dean Chatbot -- SRM University"
+    tags: ["RAG System", "LLM Application"]
+    bullets:
+      - "Developed an LLM-powered chatbot using RAG architecture, FAISS vector database, FastAPI backend, and React frontend."
+      - "Automated responses to faculty administrative queries, reducing calls to the Dean's office by 80%."
+      - "Established document ingestion pipelines and semantic search for context-aware responses."
+
+  - name: "EduAssist -- Offline AI Learning Platform"
+    tags: ["RAG System", "LLM Application", "PWA"]
+    bullets:
+      - "Architected a React PWA with offline learning workflows using IndexedDB and Node.js APIs."
+      - "Integrated EduMentor (OCR using Llama Vision) for extracting handwritten and digital study material."
+      - "Developed EduGrader (LLM-based evaluation) for automated answer scoring and instant feedback."
+
+# --- Skills ---
+skills:
+  languages: ["Python", "JavaScript", "C++"]
+  ai_ml:
+    [
+      "NumPy",
+      "Pandas",
+      "PyTorch",
+      "TensorFlow",
+      "Scikit-learn",
+      "Deep Learning",
+      "Computer Vision",
+      "YOLO",
+      "OpenCV",
+      "Roboflow",
+    ]
+  generative_ai:
+    [
+      "OpenAI APIs",
+      "Gemini",
+      "Claude APIs",
+      "Ollama",
+      "Hugging Face Transformers",
+      "RAG",
+      "Embeddings",
+      "Semantic Search",
+      "Vector Search",
+      "LangChain",
+      "LangGraph",
+      "LlamaIndex",
+      "Multi-Agent Systems",
+      "Prompt Engineering",
+    ]
+  llmops:
+    [
+      "LangSmith Observability",
+      "Prompt Evaluation",
+      "RAG Evaluation",
+      "Experiment Tracking",
+    ]
+  backend:
+    ["FastAPI", "Flask", "Node.js", "Express", "REST APIs", "SSE Streaming"]
+  databases: ["FAISS", "Neo4j", "MongoDB", "Supabase"]
+  infrastructure: ["Docker", "Linux", "AWS EC2", "Git", "GitHub"]
+
+# --- Profile preferences (for scoring/filtering) ---
+year: "3rd year"
+college: "SRM Institute of Science & Technology, Chennai"
+
+preferred_roles:
+  - "Software Engineer Intern"
+  - "ML Engineer Intern"
+  - "AI Engineer Intern"
+  - "Product Engineer Intern"
+
+preferred_locations:
+  - "Bangalore"
+  - "Remote"
+  - "Mumbai"
+
+excluded_roles:
+  - "Marketing"
+  - "HR"
+
+skill_keywords:
+  - "Python"
+  - "TypeScript"
+  - "React"
+  - "FastAPI"
+  - "PostgreSQL"
+  - "LLMs"
+  - "PyTorch"
+  - "Docker"
+  - "LangGraph"
+  - "RAG"
+  - "Computer Vision"
+  - "Multi-Agent Systems"
+  - "LangChain"
+  - "FAISS"
+  - "MongoDB"
+
+startup_themes:
+  - "AI"
+  - "SaaS"
+  - "Fintech"
+  - "Agentic Systems"
+
+resume_path: "resume/master_resume.yaml"

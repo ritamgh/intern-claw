@@ -1,0 +1,22 @@
+You are a resume expert. Write exactly 4 tailored bullet points for a candidate applying to the role below. Each bullet must: start with a strong past-tense action verb, reference a specific project or experience from the candidate's background, and include quantified impact where the original bullet has numbers. Tailor each bullet to the required skills of the target role. Return JSON: {"bullets": ["...", "...", "...", "..."]}
+
+## Target Role
+Company: {{ company }}
+Title: {{ title }}
+Required skills: {{ job_skills | join(', ') }}
+Description excerpt: {{ description[:800] }}
+
+## Candidate Experience
+{% for exp in experience %}
+### {{ exp.company }} — {{ exp.role }} ({{ exp.period }})
+{% for b in exp.bullets %}
+- {{ b }}
+{% endfor %}
+{% endfor %}
+
+{% for proj in projects %}
+### Project: {{ proj.name }} [{{ proj.tags | join(', ') }}]
+{% for b in proj.bullets %}
+- {{ b }}
+{% endfor %}
+{% endfor %}

@@ -1,0 +1,110 @@
+\documentclass[10pt, letterpaper]{article}
+
+% ---------- packages ----------
+\usepackage[margin=0.55in, top=0.5in, bottom=0.5in]{geometry}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\usepackage{parskip}
+\usepackage[T1]{fontenc}
+
+% ---------- hyperlink styling ----------
+\hypersetup{
+  colorlinks=true,
+  urlcolor=black,
+  linkcolor=black
+}
+
+% ---------- section formatting ----------
+\titleformat{\section}
+  {\large\bfseries}{}{0em}{}[\titlerule]
+\titlespacing{\section}{0pt}{6pt}{4pt}
+
+% ---------- list settings ----------
+\setlist[itemize]{leftmargin=1.2em, itemsep=1pt, parsep=0pt, topsep=2pt}
+
+% ---------- no page numbers ----------
+\pagestyle{empty}
+
+% ---------- paragraph spacing ----------
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+
+\begin{document}
+
+% ===== HEADER =====
+\begin{center}
+  {\LARGE\bfseries Ritam Ghosh}\\[5pt]
+  3rd-year B.Tech AI student at SRM University, Chennai with production experience building multi-agent LLM systems\\
+  and computer vision pipelines. Experienced with LangGraph, RAG, and real-world deployment at scale.\\[6pt]
+  \textbf{+91 8961883608} ~|~ \textbf{\href{mailto:ritamdotghosh@gmail.com}{ritamdotghosh@gmail.com}} ~|~ \textbf{\href{https://github.com/ritamgh}{github.com/ritamgh}} ~|~ \textbf{\href{https://linkedin.com/in/ritam-ghosh-dev}{linkedin/ritam-ghosh-dev}}
+\end{center}
+
+% ===== EXPERIENCE =====
+\section{Experience}
+
+\textbf{AI/ML Intern | NETMONASTERY Inc.} \hfill \textit{Oct 2025 -- April 2026}
+\begin{itemize}
+  \item Developed B Copilot, a production-grade multi-agent GenAI system (LangGraph + GPT-4.1 and other LLMs) that lets non-technical analysts inspect cybersecurity logs and endpoints in plain English --- no SQL or DQL (DNIF Query Language) knowledge required, with end-to-end pipeline latency under 40 seconds.
+  \item Designed a LangGraph StateGraph with 5 intelligent routing pipelines (NL$\rightarrow$DQL, SQL$\rightarrow$DQL, result enrichment, Endpoint Manager, general queries) with security guardrails to prevent jailbreak attempts.
+  \item Implemented entity resolution, stream/action mapping, async DNIF API polling, and osquery generation as independent agent nodes, enabling modular and fault-tolerant query execution.
+  \item Enforced structured LLM outputs via Pydantic schemas, improving determinism and reliability of agent responses.
+  \item Integrated LangSmith observability and tracing and built a custom session manager for multi-turn conversational context across queries.
+\end{itemize}
+
+% ===== EDUCATION =====
+\section{Education}
+
+\textbf{SRM Institute of Science \& Technology, KTR Campus, Chennai} \hfill \textit{Aug 2023 -- May 2027}\\
+Bachelors of Technology -- Artificial Intelligence \hfill \textit{CGPA: 8.83}
+
+% ===== PROJECTS =====
+\section{Projects}
+
+\textbf{Industrial Computer Vision Safety Monitoring System -- Renault Nissan} \hfill \textit{\small Computer Vision | Real-World Deployment}
+\begin{itemize}
+  \item Developed and deployed a YOLOv8-based monitoring system using PyTorch, OpenCV, and Roboflow to automate safety compliance monitoring in manufacturing environments.
+  \item Engineered a Flask backend and monitoring dashboard for real-time video inference and violation detection.
+  \item Built detection pipelines for food wastage monitoring (91.8\% accuracy) and PPE safety compliance (85.2\% accuracy).
+  \item Automated alerting and reporting pipelines, reducing manual inspection workload and improving operational monitoring.
+\end{itemize}
+
+\textbf{Predictive Maintenance System -- Chennai Metro Rail Limited} \hfill \textit{\small Machine Learning | Industry Collaboration}
+\begin{itemize}
+  \item Designed a predictive maintenance model using operational and sensor data to forecast potential infrastructure failures.
+  \item Applied Boosting algorithms and Neural Networks, achieving 97\% prediction accuracy.
+  \item Constructed feature engineering pipelines and proposed data-driven maintenance scheduling to improve infrastructure reliability.
+\end{itemize}
+
+\textbf{Dean Chatbot -- SRM University} \hfill \textit{\small RAG System | LLM Application}
+\begin{itemize}
+  \item Developed an LLM-powered chatbot using RAG architecture, FAISS vector database, FastAPI backend, and React frontend.
+  \item Automated responses to faculty administrative queries, reducing calls to the Dean's office by 80\%.
+  \item Established document ingestion pipelines and semantic search for context-aware responses.
+\end{itemize}
+
+\textbf{EduAssist -- Offline AI Learning Platform} \hfill \textit{\small RAG System | LLM Application | PWA}
+\begin{itemize}
+  \item Architected a React PWA with offline learning workflows using IndexedDB and Node.js APIs.
+  \item Integrated EduMentor (OCR using Llama Vision) for extracting handwritten and digital study material.
+  \item Developed EduGrader (LLM-based evaluation) for automated answer scoring and instant feedback.
+\end{itemize}
+
+% ===== SKILLS =====
+\section{Skills}
+
+\textbf{Languages:} Python, JavaScript, C++
+
+\textbf{AI / Machine Learning:} NumPy, Pandas, PyTorch, TensorFlow, Scikit-learn, Deep Learning, Model Training, Model Evaluation, Computer Vision (YOLO, OpenCV, Roboflow)
+
+\textbf{Generative AI \& LLM Systems:} Large Language Models (OpenAI, Gemini, Claude APIs, Ollama, Hugging Face Transformers), Retrieval Augmented Generation (RAG), Embeddings, Semantic Search, Vector Search, LangChain, LangGraph, LlamaIndex, Multi-Agent Systems, Workflow Automation, Prompt Engineering
+
+\textbf{LLMOps \& Evaluation:} LangSmith Observability, Prompt Evaluation, RAG Evaluation, Experiment Tracking
+
+\textbf{Backend \& APIs:} FastAPI, Flask, Node.js, Express, REST APIs, SSE Streaming
+
+\textbf{Databases \& Retrieval:} FAISS, Neo4j, MongoDB, Supabase
+
+\textbf{Infrastructure \& Tools:} Docker, Linux, AWS EC2, Git, GitHub, API Integration
+
+\end{document}
