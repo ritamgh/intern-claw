@@ -102,6 +102,11 @@ class GeneratedPack(BaseModel):
     outreach: str
 
 
+class SubmissionNoteEntry(BaseModel):
+    created_at: str
+    text: str
+
+
 def parse_generated_pack(raw: str | None) -> GeneratedPack | None:
     if not raw:
         return None
@@ -129,3 +134,36 @@ def extract_saved_bullets(raw: str | None) -> list[str]:
     if pack is not None:
         return pack.bullets
     return []
+
+
+def parse_submission_notes(raw: str | None) -> list[SubmissionNoteEntry]:
+    if not raw:
+        return []
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        text = str(raw).strip()
+        return [SubmissionNoteEntry(created_at="", text=text)] if text else []
+
+    if isinstance(data, dict):
+        try:
+            return [SubmissionNoteEntry.model_validate(data)]
+        except ValidationError:
+            return []
+
+    if not isinstance(data, list):
+        if isinstance(data, str) and data.strip():
+            return [SubmissionNoteEntry(created_at="", text=data.strip())]
+        return []
+
+    notes: list[SubmissionNoteEntry] = []
+    for item in data:
+        if isinstance(item, dict):
+            try:
+                notes.append(SubmissionNoteEntry.model_validate(item))
+            except ValidationError:
+                continue
+        elif isinstance(item, str) and item.strip():
+            notes.append(SubmissionNoteEntry(created_at="", text=item.strip()))
+    return notes

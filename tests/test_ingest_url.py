@@ -59,6 +59,7 @@ class TestDedupeFingerprint:
 
 
 import hashlib
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 from claw.ingest.url import ingest_html
@@ -197,3 +198,138 @@ async def test_ingest_html_retries_after_error_row(db_session):
     assert rows[0].id == job.id
     assert rows[0].parse_status == ParseStatus.ok
     assert rows[0].company == "Acme"
+
+
+@pytest.mark.asyncio
+async def test_persist_extracted_returns_existing_for_exact_canonical_link(db_session):
+    from sqlalchemy import func, select
+
+    from claw.ingest.url import _persist_extracted
+
+    canonical = canonicalize_url("https://example.com/jobs/exact")
+    existing = Job(
+        company="Acme",
+        title="Platform Intern",
+        description="Build systems.",
+        location="Remote",
+        internship_flag=True,
+        extracted_skills=["Python"],
+        link=canonical,
+        canonical_link_hash=_link_hash(canonical),
+        dedupe_fingerprint=_dedupe_fingerprint("Acme", "Platform Intern", "Remote"),
+        raw_html="<html>existing</html>",
+        parse_status=ParseStatus.ok,
+        source="linkedin",
+        source_metadata={"original_ref": canonical},
+    )
+    db_session.add(existing)
+    await db_session.flush()
+    db_session.add(JobWorkflow(job_id=existing.id))
+    await db_session.flush()
+
+    extracted = JobExtract(
+        company="Acme",
+        title="Platform Intern",
+        description="Build systems.",
+        location="Remote",
+        internship_flag=True,
+        extracted_skills=["Python"],
+        posted_date="2026-04-24",
+    )
+    raw_link = "https://example.com/jobs/exact/?utm_source=linkedin"
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *args):
+            return False
+
+    with patch("claw.ingest.url.get_session", side_effect=lambda: _FakeGS()):
+        job, is_new = await _persist_extracted(
+            extracted,
+            html="<html>fresh</html>",
+            link=raw_link,
+            source="linkedin",
+            original_ref=raw_link,
+        )
+
+    count = await db_session.scalar(
+        select(func.count(Job.id)).where(Job.canonical_link_hash == _link_hash(canonical))
+    )
+    assert job.id == existing.id
+    assert is_new is False
+    assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_reconcile_soft_duplicate_keeps_single_winner(db_engine):
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from claw.ingest.url import _reconcile_soft_duplicate
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def _fake_get_session():
+        async with factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async with factory() as session:
+        winner = Job(
+            company="Acme",
+            title="Intern",
+            description="Build things.",
+            location="Remote",
+            internship_flag=True,
+            extracted_skills=["Python"],
+            link="https://example.com/jobs/1",
+            canonical_link_hash="hash-race-1",
+            dedupe_fingerprint="acme|intern|remote",
+            raw_html="<html>1</html>",
+            parse_status=ParseStatus.ok,
+            source_metadata={"original_ref": "https://example.com/jobs/1"},
+        )
+        loser = Job(
+            company="Acme",
+            title="Intern",
+            description="Build things.",
+            location="Remote",
+            internship_flag=True,
+            extracted_skills=["Python"],
+            link="https://example.com/jobs/2",
+            canonical_link_hash="hash-race-2",
+            dedupe_fingerprint="acme|intern|remote",
+            raw_html="<html>2</html>",
+            parse_status=ParseStatus.ok,
+            source_metadata={"original_ref": "https://example.com/jobs/2"},
+        )
+        session.add_all([winner, loser])
+        await session.flush()
+        session.add_all([JobWorkflow(job_id=winner.id), JobWorkflow(job_id=loser.id)])
+        await session.flush()
+        winner_id = winner.id
+        loser_id = loser.id
+        await session.commit()
+
+    with patch("claw.ingest.url.get_session", side_effect=lambda: _fake_get_session()):
+        resolved, is_new = await _reconcile_soft_duplicate(loser_id, "acme|intern|remote")
+
+    async with factory() as session:
+        count = await session.scalar(
+            select(func.count(Job.id)).where(Job.dedupe_fingerprint == "acme|intern|remote")
+        )
+        kept = await session.get(Job, winner_id)
+        removed = await session.get(Job, loser_id)
+
+    assert resolved.id == winner_id
+    assert is_new is False
+    assert count == 1
+    assert kept is not None
+    assert removed is None

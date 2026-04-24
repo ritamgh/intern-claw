@@ -2,7 +2,7 @@ import asyncio
 import logging
 import signal
 
-from claw.db import create_all_tables
+from claw.db import ensure_database_schema
 from claw.logging import configure_logging
 from claw.notify.telegram_app import build_application
 from claw.scheduler.jobs import build_scheduler
@@ -11,8 +11,6 @@ logger = logging.getLogger(__name__)
 
 
 async def _run():
-    configure_logging()
-    await create_all_tables()
     app = build_application()
     scheduler = build_scheduler(app)
 
@@ -39,6 +37,8 @@ async def _run():
 
 
 def main():
+    configure_logging()
+    ensure_database_schema()
     asyncio.run(_run())
 
 

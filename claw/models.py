@@ -5,6 +5,8 @@ from datetime import datetime
 from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from claw.time_utils import utc_now
+
 
 class Base(DeclarativeBase):
     pass
@@ -14,8 +16,8 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
-def _now() -> datetime:
-    return datetime.utcnow()
+def _now():
+    return utc_now()
 
 
 # ── Enums ─────────────────────────────────────────────────────────────────────
@@ -52,11 +54,14 @@ FOLLOWUP_PENDING_STATUSES = (
 class ActionType(str, enum.Enum):
     shortlist_job = "shortlist_job"
     skip_job = "skip_job"
+    restore_job = "restore_job"
+    archive_job = "archive_job"
     generate_pack = "generate_pack"
     mark_applied = "mark_applied"
     send_outreach = "send_outreach"
     schedule_follow_up = "schedule_follow_up"
     snooze_job = "snooze_job"
+    unsnooze_job = "unsnooze_job"
     reseed_profile = "reseed_profile"
 
 

@@ -23,6 +23,14 @@ if settings.openai_api_key:
     litellm.openai_key = settings.openai_api_key
 
 
+def _provider_family(model: str) -> str:
+    if model.startswith("claude"):
+        return "anthropic"
+    if model.startswith(("gpt-", "o")):
+        return "openai"
+    return "unknown"
+
+
 @overload
 async def complete(
     task: TaskTag,
@@ -61,11 +69,29 @@ async def complete(
             getattr(response.usage, "prompt_tokens_details", {})
         )
     except Exception as exc:
+        if fallback == model:
+            logger.warning(
+                "LLM call failed for task=%s model=%s: %s — no alternate fallback configured",
+                task,
+                model,
+                exc,
+            )
+            raise
+        if _provider_family(fallback) != _provider_family(model):
+            logger.warning(
+                "LLM call failed for task=%s model=%s: %s — skipping cross-provider fallback %s",
+                task,
+                model,
+                exc,
+                fallback,
+            )
+            raise
         logger.warning(
             "LLM call failed for task=%s model=%s: %s — trying fallback", task, model, exc
         )
-        kwargs["model"] = fallback
-        response = await litellm.acompletion(**kwargs)
+        fallback_kwargs = dict(kwargs)
+        fallback_kwargs["model"] = fallback
+        response = await litellm.acompletion(**fallback_kwargs)
         model = fallback
         cache_hit = False
 

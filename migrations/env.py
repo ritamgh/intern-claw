@@ -14,8 +14,13 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def _database_url() -> str:
+    configured = config.get_main_option("sqlalchemy.url")
+    return configured or settings.database_url
+
+
 def run_migrations_offline() -> None:
-    url = settings.database_url
+    url = _database_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -33,7 +38,7 @@ def do_run_migrations(connection):
 
 
 async def run_async_migrations() -> None:
-    connectable = create_async_engine(settings.database_url)
+    connectable = create_async_engine(_database_url())
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()

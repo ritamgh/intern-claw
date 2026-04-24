@@ -3,6 +3,7 @@ import os
 import yaml
 from jinja2 import Environment, FileSystemLoader
 
+from claw.config import MASTER_RESUME_PATH, resolve_app_path
 from claw.llm import complete
 from claw.schemas import BulletList, Education, Experience, Project, ResumeData
 
@@ -13,13 +14,14 @@ def _jinja_env() -> Environment:
     return Environment(loader=FileSystemLoader(_PROMPTS_DIR))
 
 
-def load_resume(path: str = "resume/master_resume.yaml") -> ResumeData:
-    if not path.endswith((".yaml", ".yml")):
+def load_resume(path: str = str(MASTER_RESUME_PATH)) -> ResumeData:
+    resume_path = resolve_app_path(path)
+    if resume_path.suffix not in {".yaml", ".yml"}:
         raise ValueError(
             f"load_resume expects a YAML file, got: {path!r}. "
             "Update resume_path via /profile set resume_path=resume/master_resume.yaml"
         )
-    with open(path) as f:
+    with resume_path.open() as f:
         raw = yaml.safe_load(f)
 
     education = [

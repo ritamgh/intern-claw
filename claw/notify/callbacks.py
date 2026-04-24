@@ -1,6 +1,5 @@
 import asyncio
 import logging
-from datetime import datetime
 
 import yaml
 from sqlalchemy import select
@@ -8,7 +7,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
-from claw.config import settings
+from claw.config import MASTER_RESUME_PATH, settings
 from claw.db import get_session
 from claw.generation.outreach import generate_outreach
 from claw.generation.resume import generate_bullets, load_resume
@@ -31,6 +30,7 @@ from claw.notify.handlers import (
     _stage_value,
 )
 from claw.schemas import GeneratedPack, ProfileData, extract_saved_bullets
+from claw.time_utils import ensure_utc, utc_now
 from claw.tracker.service import (
     create_pending_action,
     create_submission,
@@ -38,6 +38,7 @@ from claw.tracker.service import (
     resolve_pending_action,
     snooze_job,
     transition_stage,
+    unsnooze_job,
     update_submission_status,
 )
 
@@ -97,7 +98,7 @@ async def _show_apply_prompt(query, job_id: str) -> None:
 
 async def _confirm_reseed(query) -> None:
     try:
-        with open("resume/master_resume.yaml") as f:
+        with MASTER_RESUME_PATH.open() as f:
             data_yaml = yaml.safe_load(f)
         profile_data = ProfileData(**data_yaml)
         async with get_session() as session:
@@ -196,13 +197,59 @@ async def _handle_pack(query, job_id: str) -> None:
         wf = await session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job_id))
         if wf:
             if wf.materials_ready_at is None:
-                wf.materials_ready_at = datetime.utcnow()
+                wf.materials_ready_at = utc_now()
             wf.notes = pack.model_dump_json()
 
-    keyboard = _job_keyboard(job_id, stage=JobStage.materials_ready)
+    keyboard = await _job_keyboard(job_id, stage=JobStage.materials_ready)
     card = pack_card(job, pack)
     await query.edit_message_text(card, parse_mode="MarkdownV2", reply_markup=keyboard)
     await log_event("pack_generated", job_id=job_id)
+
+
+async def _dispatch_outreach(query, pending_action) -> None:
+    job_id = pending_action.payload.get("job_id", "")
+    kind = pending_action.payload.get("kind", "")
+
+    async with get_session() as session:
+        job = await session.get(Job, job_id)
+        submission = await session.scalar(select(Submission).where(Submission.job_id == job_id))
+        profile = await session.scalar(select(UserProfile).limit(1))
+
+    if job is None:
+        await query.edit_message_text(f"Job not found: {job_id[:8]}…")
+        return
+    if submission is None:
+        await query.edit_message_text("This job does not have a submission yet.")
+        return
+    if profile is None:
+        await query.edit_message_text("No profile. Run /start first.")
+        return
+    if kind not in {"followup", "thankyou"}:
+        await query.edit_message_text(f"Unknown outreach kind: {kind}")
+        return
+
+    resume = load_resume(profile.resume_path)
+    if kind == "followup":
+        applied_at = ensure_utc(submission.applied_at)
+        days_since = 0 if applied_at is None else max(0, (utc_now() - applied_at).days)
+        draft = await generate_outreach("followup", job, resume, days_since=days_since)
+    else:
+        draft = await generate_outreach("thankyou", job, resume)
+
+    if kind == "followup":
+        async with get_session() as session:
+            sub_row = await session.scalar(select(Submission).where(Submission.job_id == job_id))
+            if sub_row is not None:
+                sub_row.outreach_sent = True
+
+    await log_event("submission_outreach_drafted", job_id=job_id, details={"kind": kind})
+
+    title = "Follow-up Draft" if kind == "followup" else "Thank-you Draft"
+    body = f"*{_escape(title)}*\n\n{_escape(draft)}"
+    if query.message is not None:
+        await query.message.reply_text(body, parse_mode="MarkdownV2")
+    else:
+        await query.edit_message_text(body, parse_mode="MarkdownV2")
 
 
 async def _dispatch_pending(query, pending_action) -> None:
@@ -210,6 +257,11 @@ async def _dispatch_pending(query, pending_action) -> None:
     job_id = pending_action.payload.get("job_id", "")
 
     if callback_action == "restore":
+        await transition_stage(job_id, JobStage.discovered)
+        await query.edit_message_text(f"↩ Restored to discovered (job {job_id[:8]}…)")
+        return
+
+    if pending_action.action_type == ActionType.restore_job:
         await transition_stage(job_id, JobStage.discovered)
         await query.edit_message_text(f"↩ Restored to discovered (job {job_id[:8]}…)")
         return
@@ -224,6 +276,11 @@ async def _dispatch_pending(query, pending_action) -> None:
     if callback_action == "skip" or pending_action.action_type == ActionType.skip_job:
         await transition_stage(job_id, JobStage.skipped, reason="user_skip")
         await query.edit_message_text(f"✗ Skipped (job {job_id[:8]}…)")
+        return
+
+    if callback_action == "archive" or pending_action.action_type == ActionType.archive_job:
+        await transition_stage(job_id, JobStage.archived)
+        await query.edit_message_text(f"📦 Archived (job {job_id[:8]}…)")
         return
 
     if callback_action == "pack" or pending_action.action_type == ActionType.generate_pack:
@@ -242,6 +299,15 @@ async def _dispatch_pending(query, pending_action) -> None:
         days = int(pending_action.payload.get("days", 3))
         await snooze_job(job_id, days=days)
         await query.edit_message_text(f"⏰ Snoozed {days} days.")
+        return
+
+    if callback_action == "unsnooze" or pending_action.action_type == ActionType.unsnooze_job:
+        await unsnooze_job(job_id)
+        await query.edit_message_text(f"🔔 Unsnoozed (job {job_id[:8]}…)")
+        return
+
+    if callback_action == "draft_outreach" or pending_action.action_type == ActionType.send_outreach:
+        await _dispatch_outreach(query, pending_action)
         return
 
     if (

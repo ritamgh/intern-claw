@@ -1,5 +1,7 @@
+import asyncio
 import logging
 from datetime import date, datetime
+from functools import partial
 
 from claw.ingest.url import _persist_extracted
 from claw.models import Job
@@ -68,12 +70,15 @@ async def scrape_jobspy(config: ScraperConfig) -> dict[str, list[tuple[Job, bool
         return {}
 
     try:
-        df = scrape_jobs(
+        # python-jobspy is synchronous and can block for tens of seconds.
+        scrape_call = partial(
+            scrape_jobs,
             site_name=enabled_sites,
             search_term=config.query,
             location=config.location,
             results_wanted=config.results_per_site,
         )
+        df = await asyncio.get_running_loop().run_in_executor(None, scrape_call)
     except Exception as exc:
         logger.error("jobspy scrape failed: %s", exc)
         return {}

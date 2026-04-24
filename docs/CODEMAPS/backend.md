@@ -1,8 +1,8 @@
-<!-- Generated: 2026-04-24 | Files scanned: 42 | Token estimate: ~800 -->
+<!-- Generated: 2026-04-24 | Files scanned: 48 | Token estimate: ~850 -->
 
 # Backend — Telegram Commands & Callbacks
 
-## Commands
+## Commands (19 total)
 
 | Command | Handler | Flow |
 |---------|---------|------|
@@ -12,15 +12,19 @@
 | `/ingest_html <text>` | `ingest_html_command()` | Parse pasted HTML content → extract → dedup → score → store |
 | `/top [n]` | `top_command()` | Top n shortlisted jobs (no Submission, not snoozed), sorted by Score.total desc |
 | `/list [stage]` | `list_command()` | Jobs at given stage (default: discovered), or by SubmissionStatus |
+| `/job <id>` | `job_command()` | Show detailed job card (fetch from DB by id) |
 | `/restore <id>` | `restore_command()` | Transition job back to discovered |
 | `/pack <id>` | `pack_command()` | Generate summary+bullets+outreach → transition to materials_ready |
 | `/apply <id>` | `apply_command()` | Confirm-gated Submission creation (requires materials_ready) |
+| `/note <id> <text>` | `note_command()` | Add/append note to job's submission notes (SubmissionNoteEntry list) |
+| `/edit <id> <field> <value>` | `edit_command()` | Mutate EDITABLE_JOB_FIELDS (title, location, description_snippet) |
 | `/status <id> <status>` | `status_command()` | Update submission status via VALID_SUBMISSION_TRANSITIONS |
-| `/followups` | `followups_command()` | List overdue follow-ups (follow_up_due ≤ now, status=submitted) |
+| `/followups` | `followups_command()` | List overdue follow-ups (follow_up_due ≤ now, status in FOLLOWUP_PENDING_STATUSES) |
 | `/digest` | `digest_command()` | Daily summary: top 3 shortlisted + follow-up count |
-| `/profile` | `profile_command()` | Show profile card |
-| `/profile set k=v` | `profile_command()` | Update profile field |
-| `/profile reseed` | `profile_command()` | Confirm-gated YAML re-read via PendingAction |
+| `/snoozed` | `snoozed_command()` | List snoozed jobs (where snoozed_until > now) |
+| `/unsnooze <id>` | `unsnooze_command()` | Clear snoozed_until, return job to discovered |
+| `/profile` | `profile_command()` | Show profile card / set field / reseed YAML |
+| `/scrapers` | `scrapers_command()` | List active platform scrapers (LinkedIn, Indeed, Glassdoor, Naukri) and their enable/disable status |
 
 ## Callback Dispatch
 
@@ -40,6 +44,7 @@ dispatch_callback()
   │     ├── apply_prompt  → _show_apply_prompt() [stage gate + new PendingAction]
   │     ├── apply_confirm → _confirm_apply() → create_submission()
   │     ├── snooze        → snooze_job()
+  │     ├── unsnooze      → unsnooze_job() [clear snoozed_until]
   │     └── reseed_confirm→ overwrite UserProfile from YAML
   │
   └── action:payload → _dispatch_legacy()
@@ -71,11 +76,11 @@ pack_command() / _handle_pack()
   → pack_card() rendered with apply/snooze buttons
 ```
 
-## LLM Routing
+## LLM Routing (provider-aware fallback)
 
-| Task | Default Model | Fallback |
+| Task | Default Model | Fallback Strategy |
 |------|--------------|----------|
 | orchestrate | claude-opus-4-7 | claude-haiku-4-5-20251001 |
 | score_reason | claude-sonnet-4-6 | claude-haiku-4-5-20251001 |
-| extract | gpt-5.4-nano | gpt-5.4-nano |
+| extract | gpt-5.4-nano | gpt-5.4-mini (if nano specified) else gpt-5.4-nano |
 | summary, bullets, outreach | gpt-5.4-mini | gpt-5.4-nano |

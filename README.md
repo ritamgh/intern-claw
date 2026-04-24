@@ -47,11 +47,14 @@ Required values:
 
 5. Make sure `resume/master_resume.yaml` exists.
 
-6. Run migrations or upgrade the local DB.
+6. Upgrade the local DB if you want to apply migrations manually.
 
 ```bash
 make migrate
 ```
+
+The app also runs pending Alembic migrations automatically on startup, so an older
+`claw.db` gets brought up to the current schema before the bot starts.
 
 ## Run
 

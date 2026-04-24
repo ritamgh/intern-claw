@@ -46,6 +46,8 @@ def test_role_summary_renders():
     )
     assert "Acme" in out
     assert "ML Intern" in out
+    assert "untrusted content" in out
+    assert "<job_posting>" in out
 
 
 def test_resume_bullets_renders():
@@ -59,6 +61,8 @@ def test_resume_bullets_renders():
         projects=[{"name": "Z", "tags": ["AI"], "bullets": ["Built W"]}],
     )
     assert "Acme" in out
+    assert "untrusted content" in out
+    assert "<job_posting>" in out
 
 
 def test_outreach_cold_renders():
@@ -73,6 +77,8 @@ def test_outreach_cold_renders():
         top_achievement="Built X with 97% accuracy",
     )
     assert "Ritam" in out
+    assert "untrusted content" in out
+    assert "<job_posting>" in out
 
 
 def test_outreach_followup_renders():

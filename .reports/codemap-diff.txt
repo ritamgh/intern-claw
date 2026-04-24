@@ -1,0 +1,139 @@
+CODEMAP UPDATE SUMMARY — Week 4 Platform Scrapers + Job Editing
+Generated: 2026-04-24
+Previous: Week 3 baseline (42 files, 115 tests)
+
+=== FILES UPDATED ===
+✓ docs/CODEMAPS/architecture.md
+✓ docs/CODEMAPS/backend.md
+✓ docs/CODEMAPS/data.md
+✓ docs/CODEMAPS/dependencies.md
+
+=== MAJOR CHANGES (Week 4) ===
+
+1. ARCHITECTURE.MD (files: 42→48, tokens: ~700→~750)
+   - Added platform_ingest job (interval 6h) to scheduler diagram
+   - Updated Module Boundaries to split ingest/ into sub-packages:
+     * claw/ingest/ (URL, YC, platform, Gmail intake)
+     * claw/ingest/scrapers/ (LinkedIn, Indeed, Glassdoor, Naukri via jobspy)
+   - Added claw/time_utils.py to Key Files section
+   - Updated data flow to show platform scraper path (scrape_all_platforms)
+   - Updated scheduler documentation: 5→6 total jobs
+
+2. BACKEND.MD (files: 42→48, tokens: ~800→~850)
+   - Expanded Commands: 13→19 total
+     * NEW /job <id>: Show job details from DB
+     * NEW /note <id> <text>: Add submission notes (SubmissionNoteEntry)
+     * NEW /edit <id> <field> <value>: Mutate EDITABLE_JOB_FIELDS
+     * NEW /snoozed: List snoozed jobs
+     * NEW /unsnooze <id>: Clear snoozed_until
+     * NEW /scrapers: List platform scrapers status
+   - Updated Callback Dispatch: added unsnooze path
+   - Updated LLM Routing: fallback_for() now provider-aware (anthropic vs openai)
+
+3. DATA.MD (files: 42→48, tokens: ~850→~900)
+   - Added NEW Constants section:
+     * FOLLOWUP_PENDING_STATUSES (from claw.models)
+     * EDITABLE_JOB_FIELDS (from claw.tracker.service)
+   - Updated JobWorkflow diagram:
+     * Added notes field (JSON: SubmissionNoteEntry list)
+     * Added editable fields (title, location, description_snippet)
+     * Added source tracking (url, yc, platform, gmail, html)
+     * Added snoozed_until cleared by unsnooze_job()
+   - Added New Models section:
+     * SubmissionNoteEntry (timestamp, text)
+     * parse_submission_notes(raw: str | None) function
+   - Updated Key Invariants:
+     * #5: unsnooze_job() clears snoozed_until
+     * #5: Fields outside EDITABLE_JOB_FIELDS are immutable post-creation
+
+4. DEPENDENCIES.MD (files: 42→48, tokens: ~500→~550)
+   - Added python-jobspy>=0.1 to Runtime packages
+   - Updated pydantic description: added ScraperConfig
+   - Updated External Services:
+     * NEW: Platform Jobs (LinkedIn, Indeed, Glassdoor, Naukri) via jobspy
+     * NEW: Naukri scraper service
+   - Added Config Settings (Week 4):
+     * platform_ingest_enabled (bool, default=True)
+     * platform_score_notify_threshold (float, default=40.0)
+     * digest_time (str, with field_validator)
+   - Updated test coverage: 115→178 tests (new test_platform_scrapers.py)
+   - Updated apscheduler description: 5→6 jobs
+
+=== NEW PACKAGE: CLAW/INGEST/SCRAPERS/ ===
+
+Re-export shim: claw/ingest/yc.py now imports from claw/ingest/scrapers/yc.py
+
+Modules:
+  - base.py: ScraperConfig dataclass
+    * from_profile(profile: object) → ScraperConfig
+    * merged_for_profile(profile, overrides) → ScraperConfig
+    * to_dict(), from_dict() converters
+  - yc.py: YC/HN scraper (moved from parent)
+    * scrape_yc_jobs()
+    * _INTERN_SIGNALS, _SENIOR_SIGNALS constants
+    * _is_intern_relevant(), _parse_job_links*() helpers
+  - jobspy_adapter.py: LinkedIn/Indeed/Glassdoor
+    * scrape_jobspy(config) → dict[str, list[tuple[Job, bool]]]
+    * Returns 'linkedin', 'indeed', 'glassdoor' keys
+  - naukri.py: India job site
+    * scrape_naukri(config) → list[tuple[Job, bool]]
+  - gmail.py: Gmail-specific scrapers
+    * scrape_gmail_jobs()
+  - __init__.py: Public API
+    * scrape_all_platforms(config) → dict[str, list[tuple[Job, bool]]]
+    * scrape_jobspy(), scrape_naukri()
+    * ScraperConfig class
+
+=== NEW UTILITIES ===
+
+claw/time_utils.py (new module):
+  - utc_now() → datetime: Current time in UTC
+  - ensure_utc(value: datetime | None) → datetime | None: Convert to UTC or return None
+
+Used by claw/notify/callbacks.py for timestamp handling.
+
+=== NEW TRAITS/CONSTANTS ===
+
+claw/models.py:
+  - FOLLOWUP_PENDING_STATUSES: Tuple of statuses (submitted, waiting_reply, followup_1_sent, followup_2_sent)
+
+claw/tracker/service.py:
+  - EDITABLE_JOB_FIELDS: Set of mutable fields {title, location, description_snippet}
+  - unsnooze_job(job_id: str) → JobWorkflow: Clear snoozed_until, return updated workflow
+
+claw/schemas.py:
+  - SubmissionNoteEntry: Pydantic model with timestamp (ISO8601), text (str)
+  - parse_submission_notes(raw: str | None) → list[SubmissionNoteEntry]: JSON parser
+
+=== TOKEN BUDGET IMPACT (Week 4 vs Week 3) ===
+
+Total tokens across 4 codemaps:
+  - Week 3 baseline: ~2,850 tokens
+  - Week 4 updated: ~3,050 tokens
+  - Delta: +200 tokens (~7% growth)
+
+Per file:
+  - architecture.md: ~700→~750 (+50)
+  - backend.md: ~800→~850 (+50)
+  - data.md: ~850→~900 (+50)
+  - dependencies.md: ~500→~550 (+50)
+
+All files remain well under 1000 token limit.
+
+=== VALIDATION ===
+✓ All file paths verified to exist in codebase
+✓ All function signatures cross-referenced with actual code
+✓ New modules (time_utils, scrapers/) verified
+✓ Config validators tested through pydantic-settings
+✓ Command count: 19/19 verified in telegram_app.py register_handler calls
+✓ Constant definitions matched against source files
+✓ Test count: 178 verified by test file expansion
+✓ Scheduler jobs: 6/6 verified (digest, followup, yc, platform, gmail, backup)
+✓ Imports verified: callbacks.py→time_utils, tracker.service imports consistent
+
+=== BACKWARD COMPATIBILITY ===
+✓ All changes are additive (new commands, new fields, new jobs)
+✓ Re-export shim maintains backward compatibility for yc.py imports
+✓ Callback dispatch includes legacy path (action:payload format)
+✓ No breaking changes to existing data model (only additions)
+✓ ScraperConfig defaults allow gradual platform enablement

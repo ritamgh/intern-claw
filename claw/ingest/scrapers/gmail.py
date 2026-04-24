@@ -16,6 +16,8 @@ import logging
 import re
 import sys
 
+from claw.config import resolve_app_path
+
 logger = logging.getLogger(__name__)
 
 # Regex patterns for common ATS job application URLs
@@ -58,16 +60,20 @@ def _build_service(credentials_file: str, token_file: str):  # type: ignore[retu
             "google-api-python-client google-auth-oauthlib"
         ) from exc
 
+    credentials_path = resolve_app_path(credentials_file)
+    token_path = resolve_app_path(token_file)
+
     creds = None
-    if os.path.exists(token_file):
-        creds = Credentials.from_authorized_user_file(token_file, _GMAIL_SCOPES)
+    if token_path.exists():
+        creds = Credentials.from_authorized_user_file(str(token_path), _GMAIL_SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
-            flow = InstalledAppFlow.from_client_secrets_file(credentials_file, _GMAIL_SCOPES)
+            flow = InstalledAppFlow.from_client_secrets_file(str(credentials_path), _GMAIL_SCOPES)
             creds = flow.run_local_server(port=0)
-        with open(token_file, "w") as f:
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        with token_path.open("w") as f:
             f.write(creds.to_json())
 
     return build("gmail", "v1", credentials=creds)

@@ -2,7 +2,7 @@
 
 import base64
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,8 +12,10 @@ from claw.models import (
     Job,
     JobStage,
     JobWorkflow,
+    Score,
     Submission,
     SubmissionStatus,
+    UserProfile,
 )
 from claw.tracker.service import VALID_SUBMISSION_TRANSITIONS
 
@@ -71,9 +73,9 @@ async def test_update_submission_status_valid_transition(db_session):
     sub = Submission(
         job_id=job.id,
         status=SubmissionStatus.submitted,
-        applied_at=datetime.utcnow(),
-        follow_up_due=datetime.utcnow() + timedelta(days=6),
-        last_action_at=datetime.utcnow(),
+        applied_at=datetime.now(timezone.utc),
+        follow_up_due=datetime.now(timezone.utc) + timedelta(days=6),
+        last_action_at=datetime.now(timezone.utc),
     )
     db_session.add(sub)
     await db_session.flush()
@@ -115,8 +117,8 @@ async def test_update_submission_status_invalid_transition(db_session):
     sub = Submission(
         job_id=job.id,
         status=SubmissionStatus.rejected,  # terminal
-        applied_at=datetime.utcnow(),
-        last_action_at=datetime.utcnow(),
+        applied_at=datetime.now(timezone.utc),
+        last_action_at=datetime.now(timezone.utc),
     )
     db_session.add(sub)
     await db_session.flush()
@@ -152,13 +154,13 @@ async def test_followup_status_advances_due_date(db_session):
     wf = JobWorkflow(job_id=job.id, stage=JobStage.materials_ready)
     db_session.add(wf)
 
-    original_due = datetime.utcnow() + timedelta(days=6)
+    original_due = datetime.now(timezone.utc) + timedelta(days=6)
     sub = Submission(
         job_id=job.id,
         status=SubmissionStatus.submitted,
-        applied_at=datetime.utcnow(),
+        applied_at=datetime.now(timezone.utc),
         follow_up_due=original_due,
-        last_action_at=datetime.utcnow(),
+        last_action_at=datetime.now(timezone.utc),
     )
     db_session.add(sub)
     await db_session.flush()
@@ -183,28 +185,28 @@ async def test_followup_status_advances_due_date(db_session):
 
 class TestYCFilter:
     def test_intern_title_passes(self):
-        from claw.ingest.yc import _is_intern_relevant
+        from claw.ingest.scrapers.yc import _is_intern_relevant
 
         assert _is_intern_relevant("Software Engineering Intern — Summer 2026")
 
     def test_entry_level_passes(self):
-        from claw.ingest.yc import _is_intern_relevant
+        from claw.ingest.scrapers.yc import _is_intern_relevant
 
         assert _is_intern_relevant("New Grad SWE at Stripe")
 
     def test_senior_title_blocked(self):
-        from claw.ingest.yc import _is_intern_relevant
+        from claw.ingest.scrapers.yc import _is_intern_relevant
 
         assert not _is_intern_relevant("Staff Engineer — Platform")
 
     def test_director_blocked(self):
-        from claw.ingest.yc import _is_intern_relevant
+        from claw.ingest.scrapers.yc import _is_intern_relevant
 
         assert not _is_intern_relevant("Director of Engineering, Growth")
 
     def test_ambiguous_title_passes(self):
         # No signal → give benefit of the doubt, scoring will filter
-        from claw.ingest.yc import _is_intern_relevant
+        from claw.ingest.scrapers.yc import _is_intern_relevant
 
         assert _is_intern_relevant("Software Engineer at Acme (YC W24)")
 
@@ -222,14 +224,14 @@ class TestYCLinkParser:
     """
 
     def test_parses_absolute_links(self):
-        from claw.ingest.yc import _parse_job_links
+        from claw.ingest.scrapers.yc import _parse_job_links
 
         links = _parse_job_links(self._SAMPLE_HTML)
         urls = [u for u, _ in links]
         assert "https://acme.com/jobs/intern" in urls
 
     def test_parses_relative_hn_links(self):
-        from claw.ingest.yc import _parse_job_links
+        from claw.ingest.scrapers.yc import _parse_job_links
 
         links = _parse_job_links(self._SAMPLE_HTML)
         urls = [u for u, _ in links]
@@ -241,28 +243,28 @@ class TestYCLinkParser:
 
 class TestGmailURLExtraction:
     def test_greenhouse_url_extracted(self):
-        from claw.ingest.gmail import _extract_job_urls
+        from claw.ingest.scrapers.gmail import _extract_job_urls
 
         body = "Hi! Check this role: https://acme.greenhouse.io/jobs/12345 — apply now"
         urls = _extract_job_urls(body)
         assert any("greenhouse.io" in u for u in urls)
 
     def test_lever_url_extracted(self):
-        from claw.ingest.gmail import _extract_job_urls
+        from claw.ingest.scrapers.gmail import _extract_job_urls
 
         body = "See https://jobs.lever.co/stripe/abc-def for more details."
         urls = _extract_job_urls(body)
         assert any("lever.co" in u for u in urls)
 
     def test_ashby_url_extracted(self):
-        from claw.ingest.gmail import _extract_job_urls
+        from claw.ingest.scrapers.gmail import _extract_job_urls
 
         body = "Apply at https://jobs.ashbyhq.com/openai/engineer-intern"
         urls = _extract_job_urls(body)
         assert any("ashbyhq.com" in u for u in urls)
 
     def test_trailing_punctuation_stripped(self):
-        from claw.ingest.gmail import _extract_job_urls
+        from claw.ingest.scrapers.gmail import _extract_job_urls
 
         body = "See https://acme.greenhouse.io/jobs/99. Come join!"
         urls = _extract_job_urls(body)
@@ -270,13 +272,13 @@ class TestGmailURLExtraction:
         assert all(not u.endswith(".") for u in urls)
 
     def test_no_urls_returns_empty(self):
-        from claw.ingest.gmail import _extract_job_urls
+        from claw.ingest.scrapers.gmail import _extract_job_urls
 
         body = "Hello, we saw your profile on LinkedIn and would love to chat."
         assert _extract_job_urls(body) == []
 
     def test_deduped_urls(self):
-        from claw.ingest.gmail import _extract_job_urls
+        from claw.ingest.scrapers.gmail import _extract_job_urls
 
         body = (
             "Apply at https://acme.greenhouse.io/jobs/1 or "
@@ -310,7 +312,7 @@ class TestGmailMessageHandling:
 
     @pytest.mark.asyncio
     async def test_failed_ingest_keeps_message_unread(self):
-        from claw.ingest.gmail import scrape_gmail_jobs
+        from claw.ingest.scrapers.gmail import scrape_gmail_jobs
 
         service, messages_api = self._service_for_message(
             "ML Internship at Acme",
@@ -318,7 +320,7 @@ class TestGmailMessageHandling:
         )
 
         with (
-            patch("claw.ingest.gmail._build_service", return_value=service),
+            patch("claw.ingest.scrapers.gmail._build_service", return_value=service),
             patch("claw.ingest.url.ingest_url", new=AsyncMock(side_effect=RuntimeError("boom"))),
         ):
             results = await scrape_gmail_jobs()
@@ -328,7 +330,7 @@ class TestGmailMessageHandling:
 
     @pytest.mark.asyncio
     async def test_senior_email_marked_read_after_skip(self):
-        from claw.ingest.gmail import scrape_gmail_jobs
+        from claw.ingest.scrapers.gmail import scrape_gmail_jobs
 
         service, messages_api = self._service_for_message(
             "Senior Backend Engineer",
@@ -336,7 +338,7 @@ class TestGmailMessageHandling:
         )
 
         with (
-            patch("claw.ingest.gmail._build_service", return_value=service),
+            patch("claw.ingest.scrapers.gmail._build_service", return_value=service),
             patch("claw.ingest.url.ingest_url", new=AsyncMock()) as mock_ingest,
         ):
             results = await scrape_gmail_jobs()
@@ -362,17 +364,11 @@ class TestDBBackup:
         db_path = tmp_path / "claw.db"
         self._make_db(str(db_path))
         backup_dir = tmp_path / "backups"
-
-        class _FixedLocalDateTime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                if tz is None:
-                    return datetime(2026, 4, 23, 20, 30)
-                return datetime(2026, 4, 24, 2, 0, tzinfo=tz)
+        fixed_utc_now = datetime(2026, 4, 23, 20, 30, tzinfo=timezone.utc)
 
         with (
             patch("claw.scheduler.jobs.settings") as mock_settings,
-            patch("claw.scheduler.jobs.datetime", _FixedLocalDateTime),
+            patch("claw.scheduler.jobs.utc_now", return_value=fixed_utc_now),
         ):
             mock_settings.database_url = f"sqlite+aiosqlite:///{db_path}"
             mock_settings.backup_dir = str(backup_dir)
@@ -393,17 +389,11 @@ class TestDBBackup:
         backup_dir.mkdir()
         for day in range(1, 6):
             (backup_dir / f"202604{day:02d}.db").touch()
-
-        class _FixedLocalDateTime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                if tz is None:
-                    return datetime(2026, 4, 23, 20, 30)
-                return datetime(2026, 4, 24, 2, 0, tzinfo=tz)
+        fixed_utc_now = datetime(2026, 4, 23, 20, 30, tzinfo=timezone.utc)
 
         with (
             patch("claw.scheduler.jobs.settings") as mock_settings,
-            patch("claw.scheduler.jobs.datetime", _FixedLocalDateTime),
+            patch("claw.scheduler.jobs.utc_now", return_value=fixed_utc_now),
         ):
             mock_settings.database_url = f"sqlite+aiosqlite:///{db_path}"
             mock_settings.backup_dir = str(backup_dir)
@@ -416,6 +406,99 @@ class TestDBBackup:
 
         remaining = sorted(path.name for path in backup_dir.glob("*.db"))
         assert remaining == ["20260404.db", "20260405.db", "20260424.db"]
+
+    @pytest.mark.asyncio
+    async def test_backup_runs_in_executor(self, tmp_path):
+        db_path = tmp_path / "claw.db"
+        self._make_db(str(db_path))
+        backup_dir = tmp_path / "backups"
+        fixed_utc_now = datetime(2026, 4, 23, 20, 30, tzinfo=timezone.utc)
+
+        fake_loop = MagicMock()
+
+        async def _run_in_executor(_executor, fn, *args):
+            return fn(*args)
+
+        fake_loop.run_in_executor = AsyncMock(side_effect=_run_in_executor)
+
+        with (
+            patch("claw.scheduler.jobs.settings") as mock_settings,
+            patch("claw.scheduler.jobs.utc_now", return_value=fixed_utc_now),
+            patch("claw.scheduler.jobs.asyncio.get_running_loop", return_value=fake_loop),
+        ):
+            mock_settings.database_url = f"sqlite+aiosqlite:///{db_path}"
+            mock_settings.backup_dir = str(backup_dir)
+            mock_settings.backup_keep_days = 7
+            mock_settings.timezone = "Asia/Kolkata"
+
+            from claw.scheduler.jobs import _backup_db
+
+            await _backup_db()
+
+        fake_loop.run_in_executor.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_score_and_notify_skips_jobs_with_existing_scores(db_session):
+    from sqlalchemy import func, select
+    from unittest.mock import patch as _patch
+
+    from claw.scheduler.jobs import _score_and_notify_new_jobs
+
+    job = Job(
+        company="Acme",
+        title="Intern",
+        link="https://acme.com/jobs/1",
+        canonical_link_hash="hash-score-skip",
+        dedupe_fingerprint="acme|intern|remote",
+    )
+    profile = UserProfile(
+        name="Test",
+        year="3rd",
+        college="IIT",
+        preferred_roles=["Intern"],
+        preferred_locations=["Remote"],
+        excluded_roles=[],
+        skill_keywords=["Python"],
+        startup_themes=[],
+        resume_path="resume/test.yaml",
+    )
+    db_session.add_all([job, profile])
+    await db_session.flush()
+    db_session.add(
+        Score(
+            job_id=job.id,
+            skill_match=10,
+            preference=10,
+            internship_suitability=10,
+            ease_of_application=5,
+            freshness=5,
+            referral_potential=0,
+            total=40,
+            reasoning="cached",
+        )
+    )
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *a):
+            return False
+
+    fake_app = MagicMock()
+    fake_app.bot.send_message = AsyncMock()
+
+    with _patch("claw.scheduler.jobs.get_session", side_effect=lambda: _FakeGS()), _patch(
+        "claw.scoring.rules.score_job", new=AsyncMock()
+    ) as mock_score_job:
+        await _score_and_notify_new_jobs([job], fake_app, "🤖 Test:")
+
+    mock_score_job.assert_not_awaited()
+    score_count = await db_session.scalar(select(func.count(Score.id)))
+    assert score_count == 1
+    fake_app.bot.send_message.assert_not_awaited()
 
 
 # ── ingest_html de-dup ────────────────────────────────────────────────────────
@@ -448,44 +531,62 @@ class TestIngestHtmlDedup:
 
 
 class TestSubmissionKeyboard:
-    def test_submitted_shows_waiting_button(self):
+    @pytest.mark.asyncio
+    async def test_submitted_shows_waiting_button(self):
         from claw.notify.handlers import _submission_keyboard
 
-        kb = _submission_keyboard("job-1", "submitted")
+        with patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(return_value=SimpleNamespace(id="pending-followup")),
+        ):
+            kb = await _submission_keyboard("job-1", "submitted")
         assert kb is not None
         all_text = [btn.text for row in kb.inline_keyboard for btn in row]
         assert any("Waiting" in t for t in all_text)
 
-    def test_submitted_shows_followup1_button(self):
+    @pytest.mark.asyncio
+    async def test_submitted_shows_followup1_button(self):
         from claw.notify.handlers import _submission_keyboard
 
-        kb = _submission_keyboard("job-1", "submitted")
+        with patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(return_value=SimpleNamespace(id="pending-followup")),
+        ):
+            kb = await _submission_keyboard("job-1", "submitted")
         assert kb is not None
         all_text = [btn.text for row in kb.inline_keyboard for btn in row]
         assert any("Follow-up 1" in t for t in all_text)
+        assert any("Draft Follow-up" in t for t in all_text)
 
-    def test_offer_shows_accept_decline(self):
+    @pytest.mark.asyncio
+    async def test_offer_shows_accept_decline(self):
         from claw.notify.handlers import _submission_keyboard
 
-        kb = _submission_keyboard("job-1", "offer")
+        with patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(return_value=SimpleNamespace(id="pending-thankyou")),
+        ):
+            kb = await _submission_keyboard("job-1", "offer")
         assert kb is not None
         all_text = [btn.text for row in kb.inline_keyboard for btn in row]
         assert any("Accept" in t for t in all_text)
         assert any("Decline" in t for t in all_text)
+        assert any("Draft Thank-you" in t for t in all_text)
 
-    def test_terminal_status_returns_none(self):
+    @pytest.mark.asyncio
+    async def test_terminal_status_returns_none(self):
         from claw.notify.handlers import _submission_keyboard
 
-        assert _submission_keyboard("job-1", "rejected") is None
-        assert _submission_keyboard("job-1", "accepted") is None
-        assert _submission_keyboard("job-1", "declined") is None
+        assert await _submission_keyboard("job-1", "rejected") is None
+        assert await _submission_keyboard("job-1", "accepted") is None
+        assert await _submission_keyboard("job-1", "declined") is None
 
 
 def test_submission_card_uses_status_value():
     from claw.notify.formatting import submission_card
 
     job = SimpleNamespace(company="Acme", title="Intern", link="https://example.com/job")
-    sub = SimpleNamespace(status=SubmissionStatus.submitted, follow_up_due=None)
+    sub = SimpleNamespace(status=SubmissionStatus.submitted, follow_up_due=None, notes="")
 
     card = submission_card(job, sub)
     assert "SubmissionStatus" not in card

@@ -1,18 +1,24 @@
+import json
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select
 
 from claw.db import get_session, retry_on_lock
+from claw.ingest.url import _dedupe_fingerprint, _link_hash, canonicalize_url
 from claw.models import (
     ActionType,
     EventLog,
+    Job,
     JobStage,
     JobWorkflow,
     PendingAction,
     Submission,
     SubmissionStatus,
+    UserProfile,
 )
+from claw.schemas import SubmissionNoteEntry, parse_submission_notes
+from claw.time_utils import ensure_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +46,23 @@ VALID_SUBMISSION_TRANSITIONS: dict[str, set[str]] = {
 }
 
 PENDING_ACTION_TTL_HOURS = 24
+EDITABLE_JOB_FIELDS = {
+    "company",
+    "title",
+    "location",
+    "description",
+    "internship_flag",
+    "posted_date",
+    "link",
+}
+
+
+def _safe_job_edit_value(field: str, value) -> str | bool | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if field == "description":
+        return f"{len(value)} chars" if isinstance(value, str) else None
+    return value
 
 
 @retry_on_lock()
@@ -49,7 +72,7 @@ async def transition_stage(job_id: str, new_stage: JobStage, *, reason: str = ""
         if wf is None:
             raise ValueError(f"No JobWorkflow for job_id={job_id}")
 
-        now = datetime.utcnow()
+        now = utc_now()
         current = wf.stage.value if hasattr(wf.stage, "value") else str(wf.stage)
         allowed = VALID_TRANSITIONS.get(current, set())
         target = new_stage.value if hasattr(new_stage, "value") else str(new_stage)
@@ -82,10 +105,23 @@ async def snooze_job(job_id: str, days: int = 3) -> JobWorkflow:
         wf = await session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job_id))
         if wf is None:
             raise ValueError(f"No JobWorkflow for job_id={job_id}")
-        now = datetime.utcnow()
+        now = utc_now()
         wf.snoozed_until = now + timedelta(days=days)
         wf.last_snoozed_at = now
         log = EventLog(action=f"snooze:{days}d", job_id=job_id, approved_by_user=True)
+        session.add(log)
+        return wf
+
+
+@retry_on_lock()
+async def unsnooze_job(job_id: str) -> JobWorkflow:
+    async with get_session() as session:
+        wf = await session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job_id))
+        if wf is None:
+            raise ValueError(f"No JobWorkflow for job_id={job_id}")
+        wf.snoozed_until = None
+        wf.last_snoozed_at = None
+        log = EventLog(action="unsnooze", job_id=job_id, approved_by_user=True, outcome="success")
         session.add(log)
         return wf
 
@@ -105,7 +141,7 @@ async def create_submission(job_id: str, follow_up_days: int = 6) -> Submission:
                 "Cannot mark applied until the job is at 'materials_ready'. "
                 "Generate the pack first."
             )
-        now = datetime.utcnow()
+        now = utc_now()
         sub = Submission(
             job_id=job_id,
             status=SubmissionStatus.submitted,
@@ -123,10 +159,19 @@ async def create_submission(job_id: str, follow_up_days: int = 6) -> Submission:
 @retry_on_lock()
 async def create_pending_action(action_type: ActionType, payload: dict) -> PendingAction:
     async with get_session() as session:
+        now = utc_now()
+        await session.execute(
+            delete(PendingAction).where(
+                or_(
+                    PendingAction.expires_at <= now,
+                    PendingAction.resolved_at.is_not(None),
+                )
+            )
+        )
         action = PendingAction(
             action_type=action_type,
             payload=payload,
-            expires_at=datetime.utcnow() + timedelta(hours=PENDING_ACTION_TTL_HOURS),
+            expires_at=now + timedelta(hours=PENDING_ACTION_TTL_HOURS),
         )
         session.add(action)
         await session.flush()
@@ -139,12 +184,17 @@ async def resolve_pending_action(action_id: str, outcome: str) -> PendingAction 
         action = await session.scalar(select(PendingAction).where(PendingAction.id == action_id))
         if action is None:
             return None
-        if action.expires_at < datetime.utcnow():
+        expires_at = ensure_utc(action.expires_at)
+        if expires_at is not None and expires_at < utc_now():
+            await session.delete(action)
             return None  # expired
         if action.resolved_at is not None:
+            await session.delete(action)
             return None
-        action.resolved_at = datetime.utcnow()
+        action.resolved_at = utc_now()
         action.outcome = outcome
+        await session.flush()
+        await session.delete(action)
         return action
 
 
@@ -164,7 +214,7 @@ async def update_submission_status(job_id: str, new_status: SubmissionStatus) ->
                 f"Allowed from {current!r}: {sorted(allowed) or 'none (terminal)'}"
             )
 
-        now = datetime.utcnow()
+        now = utc_now()
         sub.status = new_status
         sub.last_action_at = now
 
@@ -182,6 +232,138 @@ async def update_submission_status(job_id: str, new_status: SubmissionStatus) ->
         )
         session.add(log)
         return sub
+
+
+@retry_on_lock()
+async def append_submission_note(job_id: str, text: str) -> Submission:
+    async with get_session() as session:
+        sub = await session.scalar(select(Submission).where(Submission.job_id == job_id))
+        if sub is None:
+            raise ValueError(f"No Submission for job_id={job_id}")
+
+        notes = parse_submission_notes(sub.notes)
+        notes.append(SubmissionNoteEntry(created_at=utc_now().isoformat(), text=text))
+        sub.notes = json.dumps([note.model_dump() for note in notes])
+        sub.last_action_at = utc_now()
+
+        session.add(
+            EventLog(
+                action="submission_note_added",
+                job_id=job_id,
+                approved_by_user=True,
+                outcome="success",
+                details={"text_preview": text[:120]},
+            )
+        )
+        return sub
+
+
+@retry_on_lock()
+async def update_job_field(job_id: str, field: str, value) -> Job:
+    if field not in EDITABLE_JOB_FIELDS:
+        raise ValueError(
+            f"Field '{field}' is not editable. Allowed: {sorted(EDITABLE_JOB_FIELDS)}"
+        )
+
+    async with get_session() as session:
+        job = await session.get(Job, job_id)
+        if job is None:
+            raise ValueError(f"Job not found: {job_id}")
+
+        current_value = getattr(job, field)
+
+        if field == "link":
+            normalized_link = canonicalize_url(str(value))
+            link_hash = _link_hash(normalized_link)
+            conflict = await session.scalar(
+                select(Job).where(Job.canonical_link_hash == link_hash, Job.id != job_id)
+            )
+            if conflict is not None:
+                raise ValueError(
+                    "Edit rejected: this link already belongs to "
+                    f"{conflict.company} — {conflict.title} ({conflict.id[:8]}…)."
+                )
+            job.link = normalized_link
+            job.canonical_link_hash = link_hash
+        elif field in {"company", "title", "location"}:
+            company = str(value) if field == "company" else job.company
+            title = str(value) if field == "title" else job.title
+            location = str(value) if field == "location" else job.location
+            fingerprint = _dedupe_fingerprint(company, title, location)
+            conflict = await session.scalar(
+                select(Job).where(Job.dedupe_fingerprint == fingerprint, Job.id != job_id)
+            )
+            if conflict is not None:
+                raise ValueError(
+                    "Edit rejected: this company/title/location combination would duplicate "
+                    f"{conflict.company} — {conflict.title} ({conflict.id[:8]}…)."
+                )
+            setattr(job, field, str(value))
+            job.dedupe_fingerprint = fingerprint
+        else:
+            setattr(job, field, value)
+
+        changed_value = getattr(job, field)
+        session.add(
+            EventLog(
+                action="job_edited",
+                job_id=job_id,
+                approved_by_user=True,
+                outcome="success",
+                details={
+                    "field": field,
+                    "old": _safe_job_edit_value(field, current_value),
+                    "new": _safe_job_edit_value(field, changed_value),
+                },
+            )
+        )
+        return job
+
+
+def _validate_scraper_updates(updates: dict[str, object]) -> dict[str, object]:
+    from claw.ingest.scrapers.base import ScraperConfig
+
+    valid_keys = set(ScraperConfig.__dataclass_fields__.keys())
+    unknown = set(updates.keys()) - valid_keys
+    if unknown:
+        raise ValueError(f"unknown key(s): {sorted(unknown)}. Valid: {sorted(valid_keys)}")
+
+    validated: dict[str, object] = {}
+    for key, value in updates.items():
+        if key in {"query", "location"}:
+            if not isinstance(value, str):
+                raise ValueError(f"{key} must be a string")
+            validated[key] = value
+        elif key == "results_per_site":
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError("results_per_site must be an integer")
+            validated[key] = value
+        elif key == "score_threshold":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("score_threshold must be a number")
+            validated[key] = float(value)
+        else:
+            if not isinstance(value, bool):
+                raise ValueError(f"{key} must be a boolean")
+            validated[key] = value
+
+    return validated
+
+
+@retry_on_lock()
+async def update_scraper_config(updates: dict) -> UserProfile:
+    from claw.ingest.scrapers.base import ScraperConfig
+
+    validated_updates = _validate_scraper_updates(updates)
+
+    async with get_session() as session:
+        profile = await session.scalar(select(UserProfile).limit(1))
+        if profile is None:
+            raise ValueError("No UserProfile found. Run /start first.")
+        current = ScraperConfig.merged_for_profile(profile).to_dict()
+        current.update(validated_updates)
+        profile.scraper_config = current
+        return profile
 
 
 @retry_on_lock()

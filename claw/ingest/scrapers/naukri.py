@@ -19,6 +19,23 @@ _NAUKRI_HEADERS = {
     "Accept": "application/json",
 }
 _INTERN_SIGNALS = {"intern", "internship", "trainee", "fresher", "entry level"}
+_SENIOR_SIGNALS = {
+    "senior",
+    "staff",
+    "principal",
+    "lead",
+    "manager",
+    "director",
+    "head of",
+    "vp ",
+    "vp,",
+    "vice president",
+}
+
+
+def _is_relevant_title(title: str) -> bool:
+    lowered = title.lower()
+    return not any(signal in lowered for signal in _SENIOR_SIGNALS)
 
 
 def _parse_job(raw: dict) -> JobExtract:
@@ -82,6 +99,10 @@ async def scrape_naukri(config: ScraperConfig) -> list[tuple[Job, bool]]:
     results: list[tuple[Job, bool]] = []
 
     for raw in job_list:
+        title = str(raw.get("jobTitle", "") or "")
+        if not _is_relevant_title(title):
+            logger.debug("Naukri: skipping senior role: %s", title[:80])
+            continue
         url = raw.get("jdURL", "")
         if not url:
             continue

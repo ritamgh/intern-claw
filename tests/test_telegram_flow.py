@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -87,6 +87,21 @@ async def test_apply_command_missing_arg():
 
 
 @pytest.mark.asyncio
+async def test_top_command_rejects_non_integer_arg():
+    from claw.notify.handlers import top_command
+
+    update = _make_update()
+    context = _make_context(args=["abc"])
+
+    with patch("claw.notify.handlers.settings") as mock_settings:
+        mock_settings.telegram_allowed_user_id = 12345
+        await top_command(update, context)
+
+    update.message.reply_text.assert_awaited_once()
+    assert "integer" in update.message.reply_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
 async def test_apply_command_job_not_found():
     from claw.notify.handlers import apply_command
 
@@ -156,9 +171,69 @@ async def test_followups_command_includes_waiting_reply(db_session):
         Submission(
             job_id=job.id,
             status=SubmissionStatus.waiting_reply,
-            applied_at=datetime.utcnow() - timedelta(days=7),
-            follow_up_due=datetime.utcnow() - timedelta(days=1),
-            last_action_at=datetime.utcnow() - timedelta(days=2),
+            applied_at=datetime.now(timezone.utc) - timedelta(days=7),
+            follow_up_due=datetime.now(timezone.utc) - timedelta(days=1),
+            last_action_at=datetime.now(timezone.utc) - timedelta(days=2),
+        )
+    )
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *args):
+            return False
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", side_effect=lambda: _FakeGS()),
+        patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(return_value=SimpleNamespace(id="pending-followup")),
+        ),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await followups_command(update, context)
+
+    update.message.reply_text.assert_awaited_once()
+    sent_text = update.message.reply_text.await_args.args[0]
+    assert "Acme" in sent_text
+    assert "waiting\\_reply" in sent_text
+
+
+@pytest.mark.asyncio
+async def test_followups_command_skips_snoozed_due_jobs(db_session):
+    from claw.models import Job, JobWorkflow, JobStage, Submission, SubmissionStatus
+    from claw.notify.handlers import followups_command
+    from claw.time_utils import utc_now
+
+    update = _make_update()
+    context = _make_context()
+
+    job = Job(
+        company="SnoozedCo",
+        title="Intern",
+        link="https://example.com/jobs/snoozed",
+        canonical_link_hash="hash-followup-snoozed",
+        dedupe_fingerprint="snoozedco|intern|remote",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(
+        JobWorkflow(
+            job_id=job.id,
+            stage=JobStage.materials_ready,
+            snoozed_until=utc_now() + timedelta(days=2),
+        )
+    )
+    db_session.add(
+        Submission(
+            job_id=job.id,
+            status=SubmissionStatus.waiting_reply,
+            applied_at=datetime.now(timezone.utc) - timedelta(days=7),
+            follow_up_due=datetime.now(timezone.utc) - timedelta(days=1),
+            last_action_at=datetime.now(timezone.utc) - timedelta(days=2),
         )
     )
     await db_session.flush()
@@ -178,9 +253,7 @@ async def test_followups_command_includes_waiting_reply(db_session):
         await followups_command(update, context)
 
     update.message.reply_text.assert_awaited_once()
-    sent_text = update.message.reply_text.await_args.args[0]
-    assert "Acme" in sent_text
-    assert "waiting\\_reply" in sent_text
+    assert "caught up" in update.message.reply_text.await_args.args[0].lower()
 
 
 @pytest.mark.asyncio
@@ -204,9 +277,9 @@ async def test_digest_command_counts_followup1_due_items(db_session):
         Submission(
             job_id=job.id,
             status=SubmissionStatus.followup_1_sent,
-            applied_at=datetime.utcnow() - timedelta(days=14),
-            follow_up_due=datetime.utcnow() - timedelta(hours=3),
-            last_action_at=datetime.utcnow() - timedelta(days=7),
+            applied_at=datetime.now(timezone.utc) - timedelta(days=14),
+            follow_up_due=datetime.now(timezone.utc) - timedelta(hours=3),
+            last_action_at=datetime.now(timezone.utc) - timedelta(days=7),
         )
     )
     await db_session.flush()
@@ -228,6 +301,114 @@ async def test_digest_command_counts_followup1_due_items(db_session):
     update.message.reply_text.assert_awaited_once()
     sent_text = update.message.reply_text.await_args.args[0]
     assert "1 follow\\-up due today" in sent_text
+
+
+@pytest.mark.asyncio
+async def test_digest_command_ignores_snoozed_followup_items(db_session):
+    from claw.models import Job, JobWorkflow, JobStage, Submission, SubmissionStatus
+    from claw.notify.handlers import digest_command
+    from claw.time_utils import utc_now
+
+    update = _make_update()
+    context = _make_context()
+
+    job = Job(
+        company="MutedCo",
+        title="ML Intern",
+        link="https://example.com/jobs/muted",
+        canonical_link_hash="hash-followup-muted",
+        dedupe_fingerprint="mutedco|mlintern|remote",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(
+        JobWorkflow(
+            job_id=job.id,
+            stage=JobStage.materials_ready,
+            snoozed_until=utc_now() + timedelta(days=3),
+        )
+    )
+    db_session.add(
+        Submission(
+            job_id=job.id,
+            status=SubmissionStatus.followup_1_sent,
+            applied_at=datetime.now(timezone.utc) - timedelta(days=14),
+            follow_up_due=datetime.now(timezone.utc) - timedelta(hours=3),
+            last_action_at=datetime.now(timezone.utc) - timedelta(days=7),
+        )
+    )
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *args):
+            return False
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers.get_session", side_effect=lambda: _FakeGS()),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await digest_command(update, context)
+
+    update.message.reply_text.assert_awaited_once()
+    sent_text = update.message.reply_text.await_args.args[0]
+    assert "follow\\-up due today" not in sent_text
+
+
+@pytest.mark.asyncio
+async def test_send_followup_reminders_skips_snoozed_jobs(db_session):
+    from claw.models import Job, JobWorkflow, JobStage, Submission, SubmissionStatus
+    from claw.scheduler.jobs import _send_followup_reminders
+    from claw.time_utils import utc_now
+
+    job = Job(
+        company="SchedulerMute",
+        title="Intern",
+        link="https://example.com/jobs/scheduler-muted",
+        canonical_link_hash="hash-scheduler-muted",
+        dedupe_fingerprint="schedulermute|intern|remote",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(
+        JobWorkflow(
+            job_id=job.id,
+            stage=JobStage.materials_ready,
+            snoozed_until=utc_now() + timedelta(days=1),
+        )
+    )
+    db_session.add(
+        Submission(
+            job_id=job.id,
+            status=SubmissionStatus.waiting_reply,
+            applied_at=datetime.now(timezone.utc) - timedelta(days=5),
+            follow_up_due=datetime.now(timezone.utc) - timedelta(hours=2),
+            last_action_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+    )
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *args):
+            return False
+
+    app = MagicMock()
+    app.bot.send_message = AsyncMock()
+
+    with (
+        patch("claw.scheduler.jobs.settings") as mock_settings,
+        patch("claw.scheduler.jobs.get_session", side_effect=lambda: _FakeGS()),
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await _send_followup_reminders(app)
+
+    app.bot.send_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -296,7 +477,13 @@ async def test_send_list_results_materials_ready_shows_saved_pack():
     mock_result.all = MagicMock(return_value=[(job, score, workflow)])
     mock_session.execute = AsyncMock(return_value=mock_result)
 
-    with patch("claw.notify.handlers.get_session", return_value=mock_session):
+    with (
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+        patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(return_value=SimpleNamespace(id="pending-archive")),
+        ),
+    ):
         await _send_list_results(reply_text, "materials_ready")
 
     reply_text.assert_awaited_once()
@@ -327,14 +514,31 @@ def test_build_scheduler_returns_scheduler():
         scheduler.shutdown(wait=False)
 
 
-def test_job_keyboard_shows_expected_discovered_actions():
+@pytest.mark.asyncio
+async def test_job_keyboard_shows_expected_discovered_actions():
     from claw.models import JobStage
     from claw.notify.handlers import _job_keyboard
 
-    keyboard = _job_keyboard("job-abc", stage=JobStage.discovered)
+    with patch(
+        "claw.notify.handlers.create_pending_action",
+        new=AsyncMock(
+            side_effect=[
+                SimpleNamespace(id="pending-shortlist"),
+                SimpleNamespace(id="pending-skip"),
+                SimpleNamespace(id="pending-archive"),
+                SimpleNamespace(id="pending-snooze"),
+            ]
+        ),
+    ):
+        keyboard = await _job_keyboard("job-abc", stage=JobStage.discovered)
 
     callback_ids = [button.callback_data for row in keyboard.inline_keyboard for button in row]
-    assert callback_ids == ["shortlist:job-abc", "skip:job-abc", "snooze:job-abc"]
+    assert callback_ids == [
+        "pending-shortlist",
+        "pending-skip",
+        "pending-archive",
+        "pending-snooze",
+    ]
 
 
 @pytest.mark.asyncio

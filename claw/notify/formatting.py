@@ -1,6 +1,9 @@
 import re
+from datetime import datetime
 
 from claw.models import Job, JobWorkflow, Score, Submission
+from claw.schemas import parse_submission_notes
+from claw.time_utils import ensure_utc, utc_now
 
 
 def _escape(text: str) -> str:
@@ -32,10 +35,9 @@ def job_card(job: Job, score: Score | None, workflow: JobWorkflow | None) -> str
     stage = raw_stage.value if hasattr(raw_stage, "value") else str(raw_stage).split(".")[-1]
     snooze_note = ""
     if workflow and workflow.snoozed_until:
-        from datetime import datetime
-
-        if workflow.snoozed_until > datetime.utcnow():
-            snooze_note = f"\n⏰ _Snoozed until {workflow.snoozed_until.strftime('%b %d')}_"
+        snoozed_until = ensure_utc(workflow.snoozed_until)
+        if snoozed_until is not None and snoozed_until > utc_now():
+            snooze_note = f"\n⏰ _Snoozed until {snoozed_until.strftime('%b %d')}_"
 
     breakdown = f"\n{_score_breakdown(score)}\n" if score else ""
     raw_tip = score.reasoning if score and score.reasoning else ""
@@ -54,9 +56,11 @@ def job_card(job: Job, score: Score | None, workflow: JobWorkflow | None) -> str
 def submission_card(job: Job, sub: Submission) -> str:
     status = sub.status.value if hasattr(sub.status, "value") else str(sub.status)
     due = sub.follow_up_due.strftime("%b %d") if sub.follow_up_due else "—"
+    notes = _submission_notes_block(sub.notes)
     return (
         f"*{_escape(job.company)}* — {_escape(job.title)}\n"
         f"Status: `{_escape(status)}`  ·  Follow\\-up due: {_escape(due)}\n"
+        f"{notes}"
         f"🔗 [Link]({job.link})"
     )
 
@@ -80,17 +84,22 @@ HELP_TEXT = (
     "*/ingest\\_html \\<text\\>* — Score a pasted job description \\(no URL needed\\)\n"
     "*/top \\[n\\]* — Top N shortlisted jobs by score\n"
     "*/list \\[filter\\]* — List jobs by stage or submission status\n"
+    "*/job \\<query\\>* — Lookup by exact job ID or fuzzy company/title\n"
     "*/pack \\<job\\_id\\>* — Generate summary \\+ bullets \\+ outreach\n"
     "*/apply \\<job\\_id\\>* — Mark as applied \\(approval\\-gated\\)\n"
+    "*/note \\<job\\_id\\> \\<text\\>* — Append a submission note\n"
+    "*/edit \\<job\\_id\\> field\\=value* — Correct editable job fields\n"
     "*/status \\<job\\_id\\> \\<status\\>* — Update submission status\n"
     "*/digest* — Force today's digest\n"
     "*/followups* — Follow\\-ups due today or overdue\n"
+    "*/snoozed* — List currently snoozed jobs\n"
+    "*/unsnooze \\<job\\_id\\>* — Clear snooze on a job\n"
     "*/restore \\<job\\_id\\>* — Move a skipped job back to discovered\n"
     "*/profile* — Show current profile\n"
     "*/profile set k\\=v* — Update a profile field\n"
     "*/profile reseed* — Re\\-seed profile from YAML \\(confirm\\-gated\\)\n\n"
-    "*Pre\\-submit buttons:* ✓ Shortlist  ✗ Skip  ✉ Draft Pack  📝 Mark Applied  ⏰ Snooze 3d\n"
-    "*Post\\-submit buttons:* ⏳ Waiting  ✉ Follow\\-up 1/2  ✓ Interviewing  🎉 Offer  ✓ Accept  ✗ Decline"
+    "*Pre\\-submit buttons:* ✓ Shortlist  ✗ Skip  ✉ Draft Pack  📝 Mark Applied  ⏰ Snooze 3d  📦 Archive\n"
+    "*Post\\-submit buttons:* ⏳ Waiting  ✉ Follow\\-up 1/2  ✓ Interviewing  🎉 Offer  ✓ Accept  ✗ Decline  ✉ Draft Follow\\-up  🙏 Draft Thank\\-you"
 )
 
 
@@ -151,3 +160,32 @@ def followup_reminder_card(job, sub) -> str:
         f"Status: `{_escape(status)}`\n"
         f"🔗 [Link]({job.link})"
     )
+
+
+def _submission_notes_block(raw_notes: str | None) -> str:
+    notes = parse_submission_notes(raw_notes)
+    if not notes:
+        return ""
+
+    rendered: list[str] = []
+    for note in reversed(notes[-3:]):
+        text = note.text.strip()
+        if not text:
+            continue
+        trimmed = text if len(text) <= 100 else f"{text[:97].rstrip()}..."
+        prefix = "•"
+
+        if note.created_at:
+            try:
+                created_at = ensure_utc(datetime.fromisoformat(note.created_at))
+            except ValueError:
+                created_at = None
+            if created_at is not None:
+                prefix = f"• {_escape(created_at.strftime('%b %d'))}:"
+
+        rendered.append(f"{prefix} {_escape(trimmed)}")
+
+    if not rendered:
+        return ""
+
+    return "*Latest notes*\n" + "\n".join(rendered) + "\n"
