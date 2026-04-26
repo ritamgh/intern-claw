@@ -1,5 +1,5 @@
 <!-- AUTO-GENERATED from claw/config.py + .env.example — do not edit by hand -->
-<!-- Generated: 2026-04-25 -->
+<!-- Generated: 2026-04-26 -->
 
 # Environment Variables
 

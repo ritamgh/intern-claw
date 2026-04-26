@@ -16,7 +16,7 @@ async def _run():
     app = build_application()
     scheduler = build_scheduler(app)
 
-    logger.info("Starting OpenClaw bot…")
+    logger.info("Starting InternClaw bot…")
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

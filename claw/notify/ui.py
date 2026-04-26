@@ -452,9 +452,12 @@ async def _job_keyboard(
             [
                 [
                     await _pack_button(job_id),
-                    await _skip_button(job_id),
+                    await _apply_prompt_button(job_id),
                 ],
-                [await _archive_button(job_id)],
+                [
+                    await _skip_button(job_id),
+                    await _archive_button(job_id),
+                ],
             ]
         )
     elif stage_value == JobStage.materials_ready.value:

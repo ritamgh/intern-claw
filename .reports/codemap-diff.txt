@@ -1,125 +1,78 @@
-CODEMAP UPDATE SUMMARY — Handlers Split + Qualification Pipeline
-Generated: 2026-04-25
-Previous: Runtime Hardening + Scraper Unification
+CODEMAP UPDATE SUMMARY — LangSmith Tracing + Scoring Modularization
+Generated: 2026-04-26
+Previous: Handlers Split + Qualification Pipeline (2026-04-25)
 
 === FILES UPDATED ===
 ✓ docs/CODEMAPS/architecture.md
 ✓ docs/CODEMAPS/backend.md
-✓ docs/CODEMAPS/data.md
+✓ docs/CODEMAPS/data.md (no changes, kept fresh)
 ✓ docs/CODEMAPS/dependencies.md
-✓ docs/ENV.md (+2 jobspy config vars)
 
 === MAJOR CHANGES ===
 
 1. ARCHITECTURE.MD
-   - Notify package: documents full split from monolithic handlers.py
-     into 8+ files (commands_*, ui.py, _compat.py, callbacks.py, etc.)
-   - Scheduler: 5 jobs (YC merged into scraper_ingest)
-   - Observability: _logged_command, _logged_callback, _logged_scheduler_job, error handler
-   - Module Boundaries: ingest/scrapers now documents qualification pipeline
-     (qualify_scraped_job, ScraperConfig, ScraperStats, ScraperResults)
-   - Key Files: added claw/logging.py
+   - Added tracing box to system diagram (claw.tracing — optional LangSmith layer)
+   - Added tracing.py to Key Files table
+   - Updated module boundaries: scoring/ now includes explain_score + fuzzy_match_skills
+   - Added LangSmith tracing to Observability section
+   - Updated llm.py description to mention tracing
 
 2. BACKEND.MD
-   - Handler Wrappers section: _logged_command (19 cmds), _logged_callback, _log_error
-   - Dependency Injection: _compat.py layer for test mocking
-   - 19 commands mapped to handler files (commands_ingest, commands_jobs, etc.)
-   - Callback Dispatch: updated for draft_outreach, stale query handling
-   - Scraper Architecture: full qualification pipeline flow
-     (dedup → pre-score filter → signal detection → score → threshold gate)
-   - Scraper Noise Cleanup: _suppress_discovered_scraper_noise section
-   - Scoring Pipeline: scraper signals injected as evidence for internship_suitability
-   - Pack Generation Pipeline: parallel asyncio.gather for summary+bullets+outreach
-   - LLM Routing: score_reason now claude-haiku-4-5-20251001
+   - Added Scoring Submodules table (rules.py, skills.py, explain.py)
+   - Added explain_score() to Scoring Pipeline flow
+   - Added Tracing section documenting @traceable usage, compact_text, model_summary
+   - Updated scoring pipeline to mention fuzzy_match_skills fallback
 
 3. DATA.MD
-   - JobStage.not_scored added to enum (scraper score failure — no exit transitions)
-   - Dedup Improvements: www. stripping, host-specific tracking params, location normalization
-   - Key Invariants: scraper-sourced auto-skip via qualify_scraped_job / noise cleanup
+   - No schema changes — refreshed date header only
 
 4. DEPENDENCIES.MD
-   - ScraperConfig Fields: jobspy_hours_old, jobspy_max_pages, yc_enabled, yc_batch_size, country_indeed
-   - Config Settings: platform_jobspy_hours_old, platform_jobspy_max_pages
+   - Added langsmith>=0.3 (runtime)
+   - Added readability-lxml>=0.8 (runtime)
+   - Added LangSmith to External Services table
+   - Added 4 LangSmith config settings (langsmith_tracing, langsmith_api_key, langsmith_project, langsmith_endpoint)
 
-=== NEW FILES ===
+=== NEW FILES (since previous scan) ===
 
 Source:
-  claw/ingest/scrapers/qualification.py  — Core qualification pipeline
-  claw/notify/_compat.py                 — DI layer for test mocking
-  claw/notify/commands_common.py         — Shared _auth()
-  claw/notify/commands_ingest.py         — /ingest, /ingest_html
-  claw/notify/commands_jobs.py           — /top, /list, /job, /snoozed, /unsnooze, /edit, /note, /restore, /status
-  claw/notify/commands_pack.py           — /pack, /apply
-  claw/notify/commands_profile.py        — /start, /help, /profile
-  claw/notify/commands_digest.py         — /followups, /digest
-  claw/notify/commands_scrapers.py       — /scrapers
-  claw/notify/ui.py                      — Keyboards, list filters, helpers
-  claw/tracing.py                        — LangSmith tracing setup
+  claw/tracing.py             — @traceable wrapper + configure_langsmith + compact_text + model_summary
+  claw/scoring/skills.py      — fuzzy_match_skills() with RapidFuzz token_set_ratio
+  claw/scoring/explain.py     — explain_score() async LLM-based score explanation
 
-=== MODIFIED FILES ===
+=== MODIFIED FILES (significant changes) ===
 
-  claw/config.py              — model_score_reason→haiku, +platform_jobspy_* settings
-  claw/models.py              — +JobStage.not_scored enum value
-  claw/ingest/url.py          — canonicalize_url strips www. + host params; location normalization
-  claw/scoring/rules.py       — Scraper signal injection for internship_suitability
-  claw/scheduler/jobs.py      — _suppress_discovered_scraper_noise, re-use existing scores
-  claw/ingest/scrapers/base.py      — ScraperConfig: +jobspy_hours_old, jobspy_max_pages, yc_*, country_indeed
-  claw/ingest/scrapers/__init__.py   — profile kwarg, ScraperResults return, YC integrated
-  claw/notify/handlers.py     — Re-export facade only (imports from split modules)
-  claw/notify/callbacks.py    — Import from ui, stale query handling
-  claw/notify/telegram_app.py — _logged_command, _logged_callback, _log_error wrappers
-  claw/logging.py              — structlog config, PII redaction, httpx/httpcore suppression
-  claw/llm.py                  — LangSmith tracing integration
-  claw/main.py                 — Tracing init on startup
-  claw/generation/*.py         — Tracing decorators on generate functions
-  migrations/env.py            — Guard against double fileConfig
-  tests/*.py                   — Tests for new modules
+  claw/llm.py                  — @traceable on _complete_traced, LangSmith callback registration, input/output tracing
+  claw/scoring/rules.py        — imports fuzzy_match_skills from skills.py, @traceable on score_job
+  claw/config.py               — +4 LangSmith settings
+  pyproject.toml               — +langsmith>=0.3, +readability-lxml>=0.8
 
 === ARCHITECTURE CHANGES ===
 
-1. Handlers.py split into 8+ domain-specific modules
-   - Was: monolithic handlers.py with all 19 commands
-   - Now: commands_common, commands_ingest, commands_jobs, commands_pack,
-          commands_profile, commands_digest, commands_scrapers, ui.py
-   - handlers.py = re-export facade for backward compat
-   - _compat.py = DI layer (checks module attrs for test injection)
+1. LangSmith tracing layer
+   - claw/tracing.py provides @traceable decorator with no-op fallback
+   - Enabled via LANGSMITH_TRACING=true + LANGSMITH_API_KEY
+   - Applied to score_job() and _complete_traced() in llm.py
+   - Input/output processors: compact_text (truncation), model_summary (ORM field extraction)
 
-2. Qualification pipeline for scraped jobs
-   - New file: claw/ingest/scrapers/qualification.py
-   - qualify_scraped_job(): dedup → pre-score filter → signal detect → score → threshold
-   - ScraperStats: per-site counters (accepted, duplicates, pre_filtered, signaled, etc.)
-   - ScraperResults: dict subclass with attached stats
+2. Scoring modularization
+   - skills.py extracted from rules.py — fuzzy_match_skills() with RapidFuzz
+   - explain.py added — 2-sentence natural language score explanation via LLM
+   - rules.py now @traceable, imports from skills.py
 
-3. Scraper signal injection
-   - Senior/manager keywords detected in titles
-   - Signals stored in job.source_metadata["scraper_signals"]
-   - Injected into LLM scoring prompt as evidence for internship_suitability
-
-4. Canonical URL + fingerprint improvements
-   - www. prefix stripped in canonicalize_url()
-   - Host-specific tracking params removed (e.g. LinkedIn "position")
-   - Location normalization in fingerprints (remote collapse, city aliases)
-
-5. Scraper noise cleanup
-   - _suppress_discovered_scraper_noise() runs after every ingest
-   - Moves low-score scraper discovered jobs to skipped
-   - Deduplicates by fingerprint, keeping highest-scored
+3. LLM routing correction
+   - CLAUDE.md previously stated score_reason = claude-sonnet-4-6
+   - config.py actual default: claude-haiku-4-5-20251001
+   - CLAUDE.md corrected to match config.py
 
 === DOCUMENTATION CHANGES ===
 
 Updated:
-  docs/ENV.md — +PLATFORM_JOBSPY_HOURS_OLD, +PLATFORM_JOBSPY_MAX_PAGES
-  .env.example — already current (externally updated)
-  README.md — already current (scheduler section, /scrapers toggle docs)
-
-Skipped:
-  docs/CONTRIBUTING.md — does not exist; not created (skill rule: don't create unprompted)
-  docs/RUNBOOK.md — does not exist; not created (skill rule: don't create unprompted)
+  README.md — +LangSmith tracing mention, +optional env vars section, +score explanation
+  CLAUDE.md — corrected score_reason model in LLM routing table
 
 === VALIDATION ===
-✓ config.py fields ↔ ENV.md ↔ .env.example all in sync
-✓ 19 commands verified against telegram_app.py registrations
-✓ ScraperConfig fields match base.py __post_init__ and from_profile
-✓ JobStage.not_scored in models.py + VALID_TRANSITIONS in data.md
-✓ Qualification pipeline flow verified in qualification.py
-✓ Handler split verified: handlers.py re-exports from all command modules
+✓ config.py fields ↔ dependencies.md LangSmith settings in sync
+✓ pyproject.toml dependencies ↔ dependencies.md runtime table in sync
+✓ claw/tracing.py functions documented in architecture.md + backend.md
+✓ claw/scoring/* files reflected in backend.md scoring submodules table
+✓ data.md schema unchanged (no new migrations since 002_scraper_config)

@@ -1,4 +1,4 @@
-<!-- Generated: 2026-04-25 | Files scanned: 61 | Token estimate: ~950 -->
+<!-- Generated: 2026-04-26 | Files scanned: 51 | Token estimate: ~1000 -->
 
 # Backend — Telegram Commands, Callbacks, Scrapers & Qualification
 
@@ -87,12 +87,25 @@ Runs after every scraper ingest. Moves scraper-sourced `discovered` jobs:
 
 ```
 ingest_command() or qualify_scraped_job()
-  → score_job(job, profile)                      # async hybrid
+  → score_job(job, profile)                      # async hybrid, @traceable
       ├── LLM (Haiku 4.5): skill_match (0-35), preference (0-20), internship_suitability (0-20)
       │   Scraper caution signals injected as evidence for internship_suitability
+      ├── Fuzzy fallback: fuzzy_match_skills() (RapidFuzz token_set_ratio, threshold 75)
       └── Rules: freshness (0-10), ease (0-10), referral (0-5)
   → Score row persisted (or updated if existing)
+
+Score explanation (on demand):
+  → explain_score(breakdown, company, title, location)
+      → LLM generates 2-sentence natural-language explanation of score
 ```
+
+## Scoring Submodules
+
+| File | Purpose |
+|------|---------|
+| `claw/scoring/rules.py` | `score_job()` — hybrid LLM+rules with rule fallbacks, @traceable |
+| `claw/scoring/skills.py` | `fuzzy_match_skills()` — RapidFuzz token_set_ratio overlap (threshold 75) |
+| `claw/scoring/explain.py` | `explain_score()` — 2-sentence score explanation via LLM |
 
 ## Pack Generation Pipeline
 
@@ -112,3 +125,11 @@ pack_command() / _handle_pack()
 | score_reason | claude-haiku-4-5-20251001 | same model (no fallback) |
 | extract | gpt-5.4-nano | gpt-5.4-mini |
 | summary, bullets, outreach | gpt-5.4-mini | gpt-5.4-nano |
+
+## Tracing (`claw/tracing.py`)
+
+- `@traceable` wraps LangSmith's traceable with no-op fallback when `LANGSMITH_TRACING != true`
+- `configure_langsmith()` populates env vars from settings; called lazily from `claw/llm.py`
+- `compact_text(value, limit=500)` truncates large strings for trace payloads
+- `model_summary(value)` extracts `{type, id, job_id, company, title}` from ORM objects
+- Applied to: `score_job()`, `_complete_traced()` — traces inputs/outputs automatically

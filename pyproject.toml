@@ -1,7 +1,7 @@
 [project]
-name = "internship-claw"
+name = "intern-claw"
 version = "0.1.0"
-description = "OpenClaw — personal internship-hunting copilot"
+description = "InternClaw — personal internship-hunting copilot"
 requires-python = ">=3.12"
 dependencies = [
     "python-telegram-bot[ext]>=22.0",

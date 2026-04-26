@@ -81,10 +81,12 @@ async def _show_apply_prompt(query, job_id: str) -> None:
         return
 
     stage_value = _stage_value(wf.stage if wf else None)
-    if stage_value != JobStage.materials_ready.value:
+    if stage_value == JobStage.shortlisted.value:
+        await transition_stage(job_id, JobStage.materials_ready)
+    elif stage_value != JobStage.materials_ready.value:
         await query.edit_message_text(
-            f"⚠️ Can only apply to jobs at stage 'materials_ready' (current: {stage_value}).\n"
-            "Run /pack first."
+            f"⚠️ Can only apply to jobs at stage 'shortlisted' or 'materials_ready' (current: {stage_value}).\n"
+            "Shortlist the job first."
         )
         return
 

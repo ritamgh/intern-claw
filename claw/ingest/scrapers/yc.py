@@ -104,7 +104,7 @@ async def scrape_yc_jobs(
         async with httpx.AsyncClient(follow_redirects=True, timeout=30) as client:
             resp = await client.get(
                 _YC_JOBS_URL,
-                headers={"User-Agent": "Mozilla/5.0 (compatible; OpenClaw/1.0)"},
+                headers={"User-Agent": "Mozilla/5.0 (compatible; InternClaw/1.0)"},
             )
             resp.raise_for_status()
     except Exception as exc:

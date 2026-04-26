@@ -1,4 +1,4 @@
-# OpenClaw — Internship Copilot
+# InternClaw — Internship Copilot
 
 ## Environment
 
@@ -76,7 +76,7 @@ Hybrid LLM + rules (`claw/scoring/rules.py`):
 | Task | Model | Provider |
 |------|-------|----------|
 | orchestrate | claude-opus-4-7 | Anthropic |
-| score_reason | claude-sonnet-4-6 | Anthropic |
+| score_reason | claude-haiku-4-5-20251001 | Anthropic |
 | extract | gpt-5.4-nano | OpenAI |
 | summary, bullets, outreach | gpt-5.4-mini | OpenAI |
 

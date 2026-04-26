@@ -1,4 +1,4 @@
-<!-- Generated: 2026-04-25 | Files scanned: 61 | Token estimate: ~950 -->
+<!-- Generated: 2026-04-26 | Files scanned: 51 | Token estimate: ~950 -->
 
 # Data Model
 

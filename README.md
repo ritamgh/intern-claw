@@ -1,15 +1,17 @@
-# OpenClaw
+# InternClaw
 
-OpenClaw is a Telegram-first internship copilot for finding roles, scoring them, generating application materials, and tracking follow-ups from one SQLite-backed workflow.
+InternClaw is a Telegram-first internship copilot for finding roles, scoring them, generating application materials, and tracking follow-ups from one SQLite-backed workflow.
 
-> Resume framing: OpenClaw turns one base resume into role-specific bullets, a concise summary, and an outreach draft so each application starts from tailored materials instead of a blank page.
+> Resume framing: InternClaw turns one base resume into role-specific bullets, a concise summary, and an outreach draft so each application starts from tailored materials instead of a blank page.
 
 ## What It Covers
 
 - `/ingest <url>` and `/ingest_html <text>` for manual intake
 - Automated job scraping: YC/HN, LinkedIn, Indeed, Glassdoor, Naukri (configurable)
 - Gmail recruiter-label intake on a schedule
+- Hybrid LLM + rules scoring with natural-language score explanations
 - Scoring, shortlist, pack generation, apply tracking, and follow-up reminders
+- LangSmith tracing for LLM call observability
 - SQLite backups to `backups/YYYYMMDD.db`
 
 ## Setup
@@ -45,6 +47,12 @@ Required values:
 - `TELEGRAM_ALLOWED_USER_ID`
 - `ANTHROPIC_API_KEY`
 - `OPENAI_API_KEY`
+
+Optional for LangSmith tracing:
+
+- `LANGSMITH_TRACING=true`
+- `LANGSMITH_API_KEY`
+- `LANGSMITH_PROJECT` (default: `intern-claw`)
 
 5. Make sure `resume/master_resume.yaml` exists.
 
