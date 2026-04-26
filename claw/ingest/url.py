@@ -13,6 +13,7 @@ from claw.llm import complete
 from claw.models import Job, JobWorkflow, ParseStatus, Score
 from claw.schemas import JobExtract
 from claw.time_utils import utc_now
+from claw.tracing import compact_text, model_summary, traceable
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,14 @@ _STRIP_PARAMS = {
     "share",
     "fbclid",
     "gclid",
+    "trk",
+    "refId",
+    "trackingId",
+    "currentJobId",
+    "pageNum",
+}
+_HOST_STRIP_PARAMS = {
+    "linkedin.com": {"position"},
 }
 
 # Freshness window for soft de-dup (days)
@@ -41,15 +50,41 @@ _EXTRACT_SYSTEM_PROMPT = (
 )
 
 
+def _trace_persist_inputs(inputs: dict[str, object]) -> dict[str, object]:
+    extracted = inputs.get("extracted")
+    return {
+        "source": inputs.get("source"),
+        "link": inputs.get("link"),
+        "original_ref": inputs.get("original_ref"),
+        "html_chars": len(inputs.get("html") or ""),
+        "extracted": model_summary(extracted),
+    }
+
+
+def _trace_job_result(output: object) -> dict[str, object]:
+    if isinstance(output, tuple) and len(output) == 2:
+        job, is_new = output
+        return {"job": model_summary(job), "is_new": is_new}
+    return {"result_type": type(output).__name__}
+
+
 def canonicalize_url(url: str) -> str:
     """Strip tracking params and normalize URL."""
     parsed = urlparse(url.strip())
-    params = {k: v for k, v in parse_qs(parsed.query).items() if k not in _STRIP_PARAMS}
+    netloc = parsed.netloc.lower()
+    if netloc.startswith("www."):
+        netloc = netloc[4:]
+    host_strip_params = _HOST_STRIP_PARAMS.get(netloc, set())
+    params = {
+        k: v
+        for k, v in parse_qs(parsed.query).items()
+        if k not in _STRIP_PARAMS and k not in host_strip_params
+    }
     clean_query = urlencode({k: v[0] for k, v in params.items()}, quote_via=lambda s, *_: s)
     canonical = urlunparse(
         (
             parsed.scheme.lower(),
-            parsed.netloc.lower(),
+            netloc,
             parsed.path.rstrip("/") or "/",
             parsed.params,
             clean_query,
@@ -64,12 +99,51 @@ def _link_hash(url: str) -> str:
 
 
 def _dedupe_fingerprint(company: str, title: str, location: str) -> str:
-    def norm(s: str) -> str:
+    def norm_text(s: str) -> str:
         return re.sub(r"[^a-z0-9]", "", s.lower())
 
-    return f"{norm(company)}|{norm(title)}|{norm(location)}"
+    def norm_location(s: str) -> str:
+        lowered = s.lower()
+        if "remote" in lowered:
+            return "remote"
+
+        tokens = [
+            token
+            for token in re.split(r"[^a-z0-9]+", lowered)
+            if token
+            and token
+            not in {
+                "india",
+                "karnataka",
+                "maharashtra",
+                "telangana",
+                "tamil",
+                "nadu",
+                "delhi",
+                "state",
+                "province",
+                "area",
+                "hybrid",
+                "onsite",
+                "on",
+                "site",
+            }
+        ]
+        city_aliases = {
+            "bengaluru": "bangalore",
+            "gurugram": "gurgaon",
+        }
+        normalized_tokens = [city_aliases.get(token, token) for token in tokens]
+        return "".join(normalized_tokens)
+
+    return f"{norm_text(company)}|{norm_text(title)}|{norm_location(location)}"
 
 
+@traceable(
+    run_type="tool",
+    name="ingest.fetch_html",
+    process_outputs=lambda output: {"html_chars": len(output)},
+)
 async def _fetch_html(url: str) -> str:
     async with httpx.AsyncClient(follow_redirects=True, timeout=15) as client:
         response = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -77,6 +151,15 @@ async def _fetch_html(url: str) -> str:
         return response.text
 
 
+@traceable(
+    run_type="tool",
+    name="ingest.extract_text",
+    process_inputs=lambda inputs: {
+        "url": inputs.get("url"),
+        "html": compact_text(inputs.get("html"), limit=300),
+    },
+    process_outputs=lambda output: {"text_chars": len(output)},
+)
 def _extract_text(html: str, url: str) -> str:
     text = trafilatura.extract(html, include_links=False, include_images=False)
     if text:
@@ -146,6 +229,12 @@ async def _reconcile_soft_duplicate(job_id: str, fingerprint: str) -> tuple[Job,
         return winner, winner.id == job_id
 
 
+@traceable(
+    run_type="chain",
+    name="ingest.persist_extracted",
+    process_inputs=_trace_persist_inputs,
+    process_outputs=_trace_job_result,
+)
 async def _persist_extracted(
     extracted: JobExtract,
     *,
@@ -227,6 +316,11 @@ async def _persist_extracted(
     return winner, is_new
 
 
+@traceable(
+    run_type="chain",
+    name="ingest.url",
+    process_outputs=_trace_job_result,
+)
 @retry_on_lock(attempts=3, backoff_ms=50)
 async def ingest_url(url: str, source: str = "manual_url") -> tuple[Job, bool]:
     """
@@ -288,6 +382,15 @@ async def ingest_url(url: str, source: str = "manual_url") -> tuple[Job, bool]:
     )
 
 
+@traceable(
+    run_type="chain",
+    name="ingest.html",
+    process_inputs=lambda inputs: {
+        "source": inputs.get("source"),
+        "content": compact_text(inputs.get("content"), limit=500),
+    },
+    process_outputs=_trace_job_result,
+)
 @retry_on_lock(attempts=3, backoff_ms=50)
 async def ingest_html(content: str, source: str = "manual_html") -> tuple[Job, bool]:
     """

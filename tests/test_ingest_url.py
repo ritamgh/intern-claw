@@ -31,6 +31,11 @@ class TestCanonicalizeUrl:
         url2 = canonicalize_url("https://example.com/job")
         assert url1 == url2
 
+    def test_strips_linkedin_tracking_params_and_www(self):
+        url = "https://www.linkedin.com/jobs/view/123/?currentJobId=123&trackingId=x&trk=public_jobs"
+        canon = canonicalize_url(url)
+        assert canon == "https://linkedin.com/jobs/view/123"
+
 
 class TestLinkHash:
     def test_same_url_same_hash(self):
@@ -55,6 +60,16 @@ class TestDedupeFingerprint:
     def test_strips_special_chars(self):
         fp1 = _dedupe_fingerprint("Acme Corp.", "SWE-Intern", "Bangalore")
         fp2 = _dedupe_fingerprint("Acme Corp", "SWE Intern", "Bangalore")
+        assert fp1 == fp2
+
+    def test_normalizes_common_location_noise(self):
+        fp1 = _dedupe_fingerprint("Acme", "SWE Intern", "Bengaluru, Karnataka, India")
+        fp2 = _dedupe_fingerprint("Acme", "SWE Intern", "Bangalore")
+        assert fp1 == fp2
+
+    def test_normalizes_remote_location_noise(self):
+        fp1 = _dedupe_fingerprint("Acme", "SWE Intern", "Remote - India")
+        fp2 = _dedupe_fingerprint("Acme", "SWE Intern", "Remote")
         assert fp1 == fp2
 
 

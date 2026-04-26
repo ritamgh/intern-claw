@@ -5,6 +5,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from claw.llm import complete
 from claw.schemas import ResumeData
+from claw.tracing import compact_text, model_summary, traceable
 
 _PROMPTS_DIR = os.path.join(os.path.dirname(__file__), "..", "prompts")
 
@@ -26,6 +27,17 @@ def _top_achievement(resume: ResumeData) -> str:
     return resume.summary or ""
 
 
+@traceable(
+    run_type="chain",
+    name="generation.outreach",
+    process_inputs=lambda inputs: {
+        "kind": inputs.get("kind"),
+        "job": model_summary(inputs.get("job")),
+        "resume_name": getattr(inputs.get("resume"), "name", None),
+        "days_since": inputs.get("days_since"),
+    },
+    process_outputs=lambda output: {"outreach": compact_text(output, limit=1000)},
+)
 async def generate_outreach(
     kind: OutreachKind,
     job,

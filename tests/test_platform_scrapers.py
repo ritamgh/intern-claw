@@ -55,6 +55,9 @@ def test_scraper_config_defaults():
     cfg = ScraperConfig(query="ML intern", location="India")
     assert cfg.results_per_site == 20
     assert cfg.score_threshold == 40.0
+    assert cfg.jobspy_hours_old == 24
+    assert cfg.jobspy_max_pages == 10
+    assert cfg.country_indeed == "india"
     assert cfg.linkedin_enabled is True
     assert cfg.indeed_enabled is True
     assert cfg.glassdoor_enabled is True
@@ -83,7 +86,23 @@ def test_scraper_config_from_profile_uses_skills_and_location():
     )
     cfg = ScraperConfig.from_profile(profile)
     assert cfg.location == "Bangalore"
+    assert cfg.country_indeed == "india"
     assert len(cfg.query) > 0
+
+
+def test_scraper_config_from_profile_leaves_non_india_country_default():
+    from types import SimpleNamespace
+
+    from claw.ingest.scrapers.base import ScraperConfig
+
+    profile = SimpleNamespace(
+        skill_keywords=["Python"],
+        preferred_roles=["SWE intern"],
+        preferred_locations=["New York"],
+    )
+    cfg = ScraperConfig.from_profile(profile)
+    assert cfg.location == "New York"
+    assert cfg.country_indeed is None
 
 
 def test_scraper_config_from_profile_fallback_location():
@@ -94,7 +113,9 @@ def test_scraper_config_from_profile_fallback_location():
     profile = SimpleNamespace(skill_keywords=[], preferred_roles=[], preferred_locations=[])
     cfg = ScraperConfig.from_profile(profile)
     assert cfg.location == "India"
-    assert cfg.query == "software intern"
+    assert cfg.country_indeed == "india"
+    assert '"Software Engineer Intern"' in cfg.query
+    assert '"New Grad Software Engineer"' in cfg.query
 
 
 # ── JobSpy adapter ────────────────────────────────────────────────────────────
@@ -133,6 +154,22 @@ def test_map_jobspy_row_to_job_extract():
     assert extract.extracted_skills == []
 
 
+def test_map_linkedin_row_uses_direct_apply_url_when_present():
+    from claw.ingest.scrapers.jobspy_adapter import _map_row_to_job_extract
+
+    row = _make_jobspy_row(job_url_direct="https://jobs.ashbyhq.com/acme/ml-intern")
+    extract = _map_row_to_job_extract(row)
+    assert extract.link == "https://jobs.ashbyhq.com/acme/ml-intern"
+
+
+def test_map_linkedin_row_falls_back_to_listing_url_without_direct_url():
+    from claw.ingest.scrapers.jobspy_adapter import _map_row_to_job_extract
+
+    row = _make_jobspy_row(job_url_direct="")
+    extract = _map_row_to_job_extract(row)
+    assert extract.link == "https://linkedin.com/jobs/view/123"
+
+
 def test_map_jobspy_row_non_internship():
     from claw.ingest.scrapers.jobspy_adapter import _map_row_to_job_extract
 
@@ -149,6 +186,312 @@ def test_map_jobspy_row_none_values():
     assert extract.description == ""
     assert extract.posted_date is None
     assert extract.internship_flag is False
+
+
+def test_map_jobspy_row_nan_job_type():
+    from claw.ingest.scrapers.jobspy_adapter import _map_row_to_job_extract
+
+    row = _make_jobspy_row(job_type=float("nan"))
+    extract = _map_row_to_job_extract(row)
+    assert extract.internship_flag is False
+
+
+@pytest.mark.asyncio
+async def test_qualify_scraped_job_accepts_above_threshold(db_session):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy import select
+
+    from claw.ingest.scrapers.qualification import ScraperStats, qualify_scraped_job
+    from claw.models import Job, JobStage, JobWorkflow, Score
+
+    job = Job(
+        company="Acme",
+        title="ML Intern",
+        link="https://acme.com/jobs/accepted",
+        canonical_link_hash="accepted-hash",
+        dedupe_fingerprint="acme|mlintern|remote",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(JobWorkflow(job_id=job.id, stage=JobStage.discovered))
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self): return db_session
+        async def __aexit__(self, *a): return False
+
+    stats = ScraperStats()
+    breakdown = SimpleNamespace(
+        skill_match=20,
+        preference=15,
+        internship_suitability=15,
+        ease_of_application=5,
+        freshness=5,
+        referral_potential=5,
+        total=65,
+        reasoning="good",
+    )
+
+    with (
+        patch("claw.ingest.scrapers.qualification.get_session", side_effect=lambda: _FakeGS()),
+        patch("claw.ingest.scrapers.qualification.score_job", new=AsyncMock(return_value=breakdown)),
+    ):
+        accepted = await qualify_scraped_job(
+            job,
+            True,
+            site="linkedin",
+            profile=object(),
+            score_threshold=60,
+            stats=stats,
+        )
+
+    score = await db_session.scalar(select(Score).where(Score.job_id == job.id))
+    wf = await db_session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job.id))
+    assert accepted is True
+    assert score.total == 65
+    assert wf.stage == JobStage.discovered
+    assert stats.accepted == {"linkedin": 1}
+
+
+@pytest.mark.asyncio
+async def test_qualify_scraped_job_marks_mid_score_skipped(db_session):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy import select
+
+    from claw.ingest.scrapers.qualification import ScraperStats, qualify_scraped_job
+    from claw.models import Job, JobStage, JobWorkflow, Score
+
+    job = Job(
+        company="Acme",
+        title="ML Intern",
+        link="https://acme.com/jobs/skipped",
+        canonical_link_hash="skipped-hash",
+        dedupe_fingerprint="acme|mlintern|bangalore",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(JobWorkflow(job_id=job.id, stage=JobStage.discovered))
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self): return db_session
+        async def __aexit__(self, *a): return False
+
+    stats = ScraperStats()
+    breakdown = SimpleNamespace(
+        skill_match=10,
+        preference=10,
+        internship_suitability=10,
+        ease_of_application=5,
+        freshness=5,
+        referral_potential=5,
+        total=45,
+        reasoning="mid",
+    )
+
+    with (
+        patch("claw.ingest.scrapers.qualification.get_session", side_effect=lambda: _FakeGS()),
+        patch("claw.ingest.scrapers.qualification.score_job", new=AsyncMock(return_value=breakdown)),
+    ):
+        accepted = await qualify_scraped_job(
+            job,
+            True,
+            site="linkedin",
+            profile=object(),
+            score_threshold=60,
+            stats=stats,
+        )
+
+    score = await db_session.scalar(select(Score).where(Score.job_id == job.id))
+    wf = await db_session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job.id))
+    assert accepted is False
+    assert score.total == 45
+    assert wf.stage == JobStage.skipped
+    assert wf.skipped_reason == "score_below_threshold:45.00<60.00"
+    assert stats.skipped_low_score == {"linkedin": 1}
+
+
+@pytest.mark.asyncio
+async def test_qualify_scraped_job_marks_any_below_threshold_skipped(db_session):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy import select
+
+    from claw.ingest.scrapers.qualification import ScraperStats, qualify_scraped_job
+    from claw.models import Job, JobStage, JobWorkflow, Score
+
+    job = Job(
+        company="Acme",
+        title="ML Intern",
+        link="https://acme.com/jobs/deleted",
+        canonical_link_hash="deleted-hash",
+        dedupe_fingerprint="acme|mlintern|low",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(JobWorkflow(job_id=job.id))
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self): return db_session
+        async def __aexit__(self, *a): return False
+
+    stats = ScraperStats()
+    breakdown = SimpleNamespace(
+        skill_match=5,
+        preference=5,
+        internship_suitability=5,
+        ease_of_application=5,
+        freshness=5,
+        referral_potential=5,
+        total=30,
+        reasoning="low",
+    )
+
+    with (
+        patch("claw.ingest.scrapers.qualification.get_session", side_effect=lambda: _FakeGS()),
+        patch("claw.ingest.scrapers.qualification.score_job", new=AsyncMock(return_value=breakdown)),
+    ):
+        accepted = await qualify_scraped_job(
+            job,
+            True,
+            site="linkedin",
+            profile=object(),
+            score_threshold=60,
+            stats=stats,
+        )
+
+    assert accepted is False
+    score = await db_session.scalar(select(Score).where(Score.job_id == job.id))
+    wf = await db_session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job.id))
+    assert score.total == 30
+    assert wf.stage == JobStage.skipped
+    assert wf.skipped_reason == "score_below_threshold:30.00<60.00"
+    assert stats.skipped_low_score == {"linkedin": 1}
+
+
+@pytest.mark.asyncio
+async def test_qualify_scraped_job_marks_scoring_failure_not_scored(db_session):
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy import select
+
+    from claw.ingest.scrapers.qualification import ScraperStats, qualify_scraped_job
+    from claw.models import Job, JobStage, JobWorkflow, Score
+
+    job = Job(
+        company="Acme",
+        title="ML Intern",
+        link="https://acme.com/jobs/not-scored",
+        canonical_link_hash="not-scored-hash",
+        dedupe_fingerprint="acme|mlintern|noscore",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(JobWorkflow(job_id=job.id, stage=JobStage.discovered))
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self): return db_session
+        async def __aexit__(self, *a): return False
+
+    stats = ScraperStats()
+
+    with (
+        patch("claw.ingest.scrapers.qualification.get_session", side_effect=lambda: _FakeGS()),
+        patch(
+            "claw.ingest.scrapers.qualification.score_job",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ),
+    ):
+        accepted = await qualify_scraped_job(
+            job,
+            True,
+            site="linkedin",
+            profile=object(),
+            score_threshold=60,
+            stats=stats,
+        )
+
+    score = await db_session.scalar(select(Score).where(Score.job_id == job.id))
+    wf = await db_session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job.id))
+    assert accepted is False
+    assert score is None
+    assert wf.stage == JobStage.not_scored
+    assert wf.skipped_reason == "score_failed"
+    assert stats.not_scored == {"linkedin": 1}
+
+
+@pytest.mark.asyncio
+async def test_qualify_scraped_job_sends_senior_signal_to_scoring(db_session):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy import select
+
+    from claw.ingest.scrapers.qualification import ScraperStats, qualify_scraped_job
+    from claw.models import Job, JobStage, JobWorkflow, Score
+
+    job = Job(
+        company="Acme",
+        title="Senior Software Engineer",
+        description="Lead platform work.",
+        link="https://acme.com/jobs/senior",
+        canonical_link_hash="senior-filter-hash",
+        dedupe_fingerprint="acme|seniorsoftwareengineer|remote",
+    )
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add(JobWorkflow(job_id=job.id))
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self): return db_session
+        async def __aexit__(self, *a): return False
+
+    stats = ScraperStats()
+    breakdown = SimpleNamespace(
+        skill_match=10,
+        preference=10,
+        internship_suitability=0,
+        ease_of_application=5,
+        freshness=5,
+        referral_potential=0,
+        total=45,
+        reasoning="senior",
+    )
+
+    with (
+        patch("claw.ingest.scrapers.qualification.get_session", side_effect=lambda: _FakeGS()),
+        patch(
+            "claw.ingest.scrapers.qualification.score_job",
+            new=AsyncMock(return_value=breakdown),
+        ) as mock_score,
+    ):
+        accepted = await qualify_scraped_job(
+            job,
+            True,
+            site="linkedin",
+            profile=object(),
+            score_threshold=60,
+            stats=stats,
+        )
+
+    assert accepted is False
+    mock_score.assert_awaited_once()
+    refreshed = await db_session.get(Job, job.id)
+    score = await db_session.scalar(select(Score).where(Score.job_id == job.id))
+    wf = await db_session.scalar(select(JobWorkflow).where(JobWorkflow.job_id == job.id))
+    assert refreshed.source_metadata["scraper_signals"] == ["title_has_senior_or_manager_signal"]
+    assert score.total == 45
+    assert wf.stage == JobStage.skipped
+    assert stats.signaled == {"linkedin": 1}
+    assert stats.skipped_low_score == {"linkedin": 1}
 
 
 @pytest.mark.asyncio
@@ -168,6 +511,7 @@ async def test_scrape_jobspy_calls_persist_for_new_jobs():
     config = ScraperConfig(
         query="ML intern",
         location="India",
+        results_per_site=1,
         linkedin_enabled=True,
         indeed_enabled=False,
         glassdoor_enabled=False,
@@ -180,10 +524,18 @@ async def test_scrape_jobspy_calls_persist_for_new_jobs():
             new_callable=AsyncMock,
             return_value=(fake_job, True),
         ) as mock_persist,
+        patch(
+            "claw.ingest.scrapers.jobspy_adapter._existing_ok_link_hashes",
+            new_callable=AsyncMock,
+            return_value=set(),
+        ),
     ):
         results = await scrape_jobspy(config)
 
     mock_scrape.assert_called_once()
+    assert mock_scrape.call_args.kwargs["country_indeed"] == "india"
+    assert mock_scrape.call_args.kwargs["linkedin_fetch_description"] is True
+    assert mock_scrape.call_args.kwargs["hours_old"] == 24
     mock_persist.assert_called_once()
     assert results == {"linkedin": [(fake_job, True)]}
 
@@ -212,6 +564,7 @@ async def test_scrape_jobspy_offloads_blocking_call_to_executor():
     config = ScraperConfig(
         query="ML intern",
         location="India",
+        results_per_site=1,
         linkedin_enabled=True,
         indeed_enabled=False,
         glassdoor_enabled=False,
@@ -225,12 +578,177 @@ async def test_scrape_jobspy_offloads_blocking_call_to_executor():
             new_callable=AsyncMock,
             return_value=(fake_job, True),
         ) as mock_persist,
+        patch(
+            "claw.ingest.scrapers.jobspy_adapter._existing_ok_link_hashes",
+            new_callable=AsyncMock,
+            return_value=set(),
+        ),
     ):
         results = await scrape_jobspy(config)
 
     fake_loop.run_in_executor.assert_awaited_once()
     mock_scrape.assert_called_once()
+    assert mock_scrape.call_args.kwargs["country_indeed"] == "india"
+    assert mock_scrape.call_args.kwargs["linkedin_fetch_description"] is True
+    assert mock_scrape.call_args.kwargs["hours_old"] == 24
     mock_persist.assert_called_once()
+    assert results == {"linkedin": [(fake_job, True)]}
+
+
+@pytest.mark.asyncio
+async def test_scrape_jobspy_passes_india_country_to_jobspy():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from claw.ingest.scrapers.base import ScraperConfig
+    from claw.ingest.scrapers.jobspy_adapter import scrape_jobspy
+
+    fake_df = MagicMock()
+    fake_df.iterrows.return_value = iter([])
+
+    config = ScraperConfig(
+        query="ML intern",
+        location="Bangalore",
+        results_per_site=1,
+        country_indeed="india",
+        linkedin_enabled=False,
+        indeed_enabled=True,
+        glassdoor_enabled=False,
+    )
+
+    with patch("jobspy.scrape_jobs", return_value=fake_df) as mock_scrape:
+        results = await scrape_jobspy(config)
+
+    assert mock_scrape.call_args.kwargs["country_indeed"] == "india"
+    assert mock_scrape.call_args.kwargs["linkedin_fetch_description"] is False
+    assert mock_scrape.call_args.kwargs["hours_old"] == 24
+    assert results == {"indeed": []}
+
+
+@pytest.mark.asyncio
+async def test_scrape_jobspy_uses_configured_hours_old():
+    from unittest.mock import MagicMock, patch
+
+    from claw.ingest.scrapers.base import ScraperConfig
+    from claw.ingest.scrapers.jobspy_adapter import scrape_jobspy
+
+    fake_df = MagicMock()
+    fake_df.iterrows.return_value = iter([])
+
+    config = ScraperConfig(
+        query="ML intern",
+        location="India",
+        results_per_site=1,
+        jobspy_hours_old=24,
+        linkedin_enabled=True,
+        indeed_enabled=False,
+        glassdoor_enabled=False,
+    )
+
+    with patch("jobspy.scrape_jobs", return_value=fake_df) as mock_scrape:
+        await scrape_jobspy(config)
+
+    assert mock_scrape.call_args.kwargs["hours_old"] == 24
+
+
+@pytest.mark.asyncio
+async def test_scrape_jobspy_persists_linkedin_direct_apply_url_with_listing_original_ref():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from claw.ingest.scrapers.base import ScraperConfig
+    from claw.ingest.scrapers.jobspy_adapter import scrape_jobspy
+
+    listing_url = "https://linkedin.com/jobs/view/123"
+    direct_url = "https://jobs.ashbyhq.com/acme/ml-intern"
+    fake_row = _make_jobspy_row(job_url=listing_url, job_url_direct=direct_url)
+    fake_df = MagicMock()
+    fake_df.iterrows.return_value = iter([(0, fake_row)])
+
+    fake_job = MagicMock()
+    fake_job.id = "job-1"
+
+    config = ScraperConfig(
+        query="ML intern",
+        location="India",
+        results_per_site=1,
+        linkedin_enabled=True,
+        indeed_enabled=False,
+        glassdoor_enabled=False,
+    )
+
+    with (
+        patch("jobspy.scrape_jobs", return_value=fake_df),
+        patch(
+            "claw.ingest.scrapers.jobspy_adapter._persist_extracted",
+            new_callable=AsyncMock,
+            return_value=(fake_job, True),
+        ) as mock_persist,
+        patch(
+            "claw.ingest.scrapers.jobspy_adapter._existing_ok_link_hashes",
+            new_callable=AsyncMock,
+            return_value=set(),
+        ) as mock_existing,
+    ):
+        results = await scrape_jobspy(config)
+
+    mock_existing.assert_awaited_once_with([direct_url])
+    mock_persist.assert_awaited_once()
+    persist_kwargs = mock_persist.await_args.kwargs
+    assert persist_kwargs["link"] == direct_url
+    assert persist_kwargs["original_ref"] == listing_url
+    assert results == {"linkedin": [(fake_job, True)]}
+
+
+@pytest.mark.asyncio
+async def test_scrape_jobspy_pages_past_existing_jobs():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from claw.ingest.scrapers.base import ScraperConfig
+    from claw.ingest.scrapers.jobspy_adapter import scrape_jobspy
+    from claw.ingest.url import _link_hash, canonicalize_url
+
+    old_row = _make_jobspy_row(job_url="https://linkedin.com/jobs/view/old")
+    new_row = _make_jobspy_row(job_url="https://linkedin.com/jobs/view/new")
+    old_df = MagicMock()
+    old_df.iterrows.return_value = iter([(0, old_row)])
+    new_df = MagicMock()
+    new_df.iterrows.return_value = iter([(0, new_row)])
+
+    fake_job = MagicMock()
+    fake_job.id = "job-new"
+
+    config = ScraperConfig(
+        query="ML intern",
+        location="India",
+        results_per_site=1,
+        linkedin_enabled=True,
+        indeed_enabled=False,
+        glassdoor_enabled=False,
+    )
+
+    existing_hash = _link_hash(canonicalize_url("https://linkedin.com/jobs/view/old"))
+
+    async def _existing(urls):
+        return {existing_hash} if urls == ["https://linkedin.com/jobs/view/old"] else set()
+
+    with (
+        patch("jobspy.scrape_jobs", side_effect=[old_df, new_df]) as mock_scrape,
+        patch(
+            "claw.ingest.scrapers.jobspy_adapter._existing_ok_link_hashes",
+            new_callable=AsyncMock,
+            side_effect=_existing,
+        ),
+        patch(
+            "claw.ingest.scrapers.jobspy_adapter._persist_extracted",
+            new_callable=AsyncMock,
+            return_value=(fake_job, True),
+        ) as mock_persist,
+    ):
+        results = await scrape_jobspy(config)
+
+    assert mock_scrape.call_count == 2
+    assert mock_scrape.call_args_list[0].kwargs["offset"] == 0
+    assert mock_scrape.call_args_list[1].kwargs["offset"] == 1
+    mock_persist.assert_awaited_once()
     assert results == {"linkedin": [(fake_job, True)]}
 
 
@@ -283,6 +801,18 @@ def test_parse_naukri_missing_location():
     assert extract.location == ""
 
 
+def test_naukri_search_terms_split_boolean_query():
+    from claw.ingest.scrapers.naukri import _naukri_search_terms
+
+    query = '"Software Engineer Intern" OR "ML Engineer Intern" OR "Python"'
+
+    assert _naukri_search_terms(query) == [
+        "Software Engineer Intern",
+        "ML Engineer Intern",
+        "Python",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_scrape_naukri_skips_senior_titles():
     from unittest.mock import AsyncMock, MagicMock, patch
@@ -314,6 +844,9 @@ async def test_scrape_naukri_skips_senior_titles():
 
     assert mock_persist.call_count == 1
     assert len(results) == 1
+    params = mock_client.get.await_args.kwargs["params"]
+    assert params["keyword"] == "ML intern"
+    assert " OR " not in params["keyword"]
 
 
 @pytest.mark.asyncio
@@ -351,19 +884,25 @@ async def test_scrape_all_platforms_calls_both_scrapers():
     config = ScraperConfig(query="ML intern", location="India")
 
     fake_job = object()
+    yc_results = [(fake_job, True)]
     jobspy_results = {"linkedin": [(fake_job, True)]}
     naukri_results = [(fake_job, False)]
 
-    with patch("claw.ingest.scrapers.scrape_jobspy",
+    with patch("claw.ingest.scrapers.scrape_yc_jobs",
+               new_callable=AsyncMock, return_value=yc_results) as mock_yc, \
+         patch("claw.ingest.scrapers.scrape_jobspy",
                new_callable=AsyncMock, return_value=jobspy_results) as mock_jobspy, \
          patch("claw.ingest.scrapers.scrape_naukri",
                new_callable=AsyncMock, return_value=naukri_results) as mock_naukri:
         results = await scrape_all_platforms(config)
 
+    mock_yc.assert_awaited_once_with(batch_size=config.yc_batch_size)
     mock_jobspy.assert_awaited_once_with(config)
     mock_naukri.assert_awaited_once_with(config)
+    assert "yc" in results
     assert "linkedin" in results
     assert "naukri" in results
+    assert results["yc"] == yc_results
     assert results["naukri"] == naukri_results
 
 
@@ -373,7 +912,7 @@ async def test_scrape_all_platforms_skips_naukri_when_disabled():
     from claw.ingest.scrapers import scrape_all_platforms
     from claw.ingest.scrapers.base import ScraperConfig
 
-    config = ScraperConfig(query="ML intern", location="India", naukri_enabled=False)
+    config = ScraperConfig(query="ML intern", location="India", naukri_enabled=False, yc_enabled=False)
 
     with patch("claw.ingest.scrapers.scrape_jobspy",
                new_callable=AsyncMock, return_value={}) as mock_jobspy, \
@@ -393,7 +932,7 @@ async def test_scrape_all_platforms_skips_jobspy_when_all_disabled():
 
     config = ScraperConfig(
         query="ML intern", location="India",
-        linkedin_enabled=False, indeed_enabled=False, glassdoor_enabled=False,
+        yc_enabled=False, linkedin_enabled=False, indeed_enabled=False, glassdoor_enabled=False,
     )
 
     with patch("claw.ingest.scrapers.scrape_jobspy",
@@ -471,6 +1010,8 @@ async def test_update_scraper_config_merges_profile_defaults_when_missing(db_ses
     assert updated.scraper_config["location"] == "Pune"
     assert updated.scraper_config["results_per_site"] == 20
     assert updated.scraper_config["score_threshold"] == 40.0
+    assert updated.scraper_config["jobspy_hours_old"] == 24
+    assert updated.scraper_config["jobspy_max_pages"] == 10
     assert updated.scraper_config["query"]
 
 
@@ -677,6 +1218,180 @@ async def test_platform_ingest_job_merges_partial_config_and_uses_threshold(db_s
 
 
 @pytest.mark.asyncio
+async def test_platform_ingest_job_counts_stats_as_scanned(db_session):
+    from unittest.mock import AsyncMock, MagicMock, patch as _patch
+
+    from claw.ingest.scrapers.qualification import ScraperResults, ScraperStats
+    from claw.models import UserProfile
+    from claw.scheduler.jobs import _platform_ingest_job
+
+    profile = UserProfile(
+        name="StatsTest",
+        year="3rd",
+        college="IIT",
+        preferred_roles=["Platform Intern"],
+        preferred_locations=["India"],
+        excluded_roles=[],
+        skill_keywords=["Python"],
+        startup_themes=[],
+        resume_path="resume/test.yaml",
+        scraper_config={
+            "yc_enabled": True,
+            "linkedin_enabled": True,
+            "indeed_enabled": False,
+            "glassdoor_enabled": False,
+            "naukri_enabled": False,
+            "score_threshold": 60.0,
+        },
+    )
+    db_session.add(profile)
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *a):
+            return False
+
+    stats = ScraperStats()
+    stats.duplicates = {"yc": 10, "linkedin": 14}
+    stats.skipped_low_score = {"yc": 3}
+    stats.deleted_low_score = {"linkedin": 2}
+    stats.pre_filtered = {"linkedin": 4}
+    stats.signaled = {"linkedin": 5}
+    results = ScraperResults({"yc": [], "linkedin": []}, stats=stats)
+
+    fake_app = MagicMock()
+    fake_app.bot.send_message = AsyncMock()
+
+    with (
+        _patch("claw.scheduler.jobs.get_session", side_effect=lambda: _FakeGS()),
+        _patch(
+            "claw.scheduler.jobs.scrape_all_platforms",
+            new_callable=AsyncMock,
+            return_value=results,
+        ),
+        _patch(
+            "claw.scheduler.jobs._score_and_notify_new_jobs",
+            new_callable=AsyncMock,
+        ),
+    ):
+        result = await _platform_ingest_job(fake_app)
+
+    assert result.total_new == 0
+    assert result.total_scanned == 38
+    text = fake_app.bot.send_message.await_args.kwargs["text"]
+    assert "YC         →  0 new  (13 scanned)" in text
+    assert "Linkedin   →  0 new  (25 scanned)" in text
+    assert "Skipped: 3 below-threshold, 2 low-score removed, 4 pre-filtered, 0 not scored, 5 signaled, 24 duplicates" in text
+
+
+@pytest.mark.asyncio
+async def test_platform_ingest_job_cleans_low_score_and_duplicate_discovered_jobs(db_session):
+    from unittest.mock import AsyncMock, MagicMock, patch as _patch
+
+    from sqlalchemy import select
+
+    from claw.models import Job, JobStage, JobWorkflow, Score, UserProfile
+    from claw.scheduler.jobs import _platform_ingest_job
+
+    profile = UserProfile(
+        name="CleanupTest",
+        year="3rd",
+        college="IIT",
+        preferred_roles=["Platform Intern"],
+        preferred_locations=["India"],
+        excluded_roles=[],
+        skill_keywords=["Python"],
+        startup_themes=[],
+        resume_path="resume/test.yaml",
+        scraper_config={
+            "yc_enabled": False,
+            "linkedin_enabled": True,
+            "indeed_enabled": False,
+            "glassdoor_enabled": False,
+            "naukri_enabled": False,
+            "score_threshold": 60.0,
+        },
+    )
+    low = Job(
+        company="LowCo",
+        title="Intern",
+        link="https://linkedin.com/jobs/view/low",
+        canonical_link_hash="low-hash",
+        dedupe_fingerprint="lowco|intern|remote",
+        source="linkedin",
+    )
+    dupe_a = Job(
+        company="DupeCo",
+        title="Intern",
+        link="https://linkedin.com/jobs/view/dupe-a",
+        canonical_link_hash="dupe-a-hash",
+        dedupe_fingerprint="dupeco|intern|bangalore",
+        source="linkedin",
+    )
+    dupe_b = Job(
+        company="DupeCo",
+        title="Intern",
+        link="https://linkedin.com/jobs/view/dupe-b",
+        canonical_link_hash="dupe-b-hash",
+        dedupe_fingerprint="dupeco|intern|bangalore",
+        source="linkedin",
+    )
+    db_session.add_all([profile, low, dupe_a, dupe_b])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            JobWorkflow(job_id=low.id, stage=JobStage.discovered),
+            JobWorkflow(job_id=dupe_a.id, stage=JobStage.discovered),
+            JobWorkflow(job_id=dupe_b.id, stage=JobStage.discovered),
+            Score(job_id=low.id, total=45),
+            Score(job_id=dupe_a.id, total=80),
+            Score(job_id=dupe_b.id, total=70),
+        ]
+    )
+    await db_session.flush()
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *a):
+            return False
+
+    fake_app = MagicMock()
+    fake_app.bot.send_message = AsyncMock()
+
+    with (
+        _patch("claw.scheduler.jobs.get_session", side_effect=lambda: _FakeGS()),
+        _patch(
+            "claw.scheduler.jobs.scrape_all_platforms",
+            new_callable=AsyncMock,
+            return_value={"linkedin": []},
+        ),
+        _patch("claw.scheduler.jobs._score_and_notify_new_jobs", new_callable=AsyncMock),
+    ):
+        result = await _platform_ingest_job(fake_app)
+
+    workflows = {
+        wf.job_id: wf
+        for wf in (
+            await db_session.execute(select(JobWorkflow).where(JobWorkflow.job_id.in_([low.id, dupe_a.id, dupe_b.id])))
+        ).scalars()
+    }
+    assert workflows[low.id].stage == JobStage.skipped
+    assert workflows[low.id].skipped_reason == "score_below_threshold_cleanup:<60.00"
+    assert workflows[dupe_a.id].stage == JobStage.discovered
+    assert workflows[dupe_b.id].stage == JobStage.skipped
+    assert workflows[dupe_b.id].skipped_reason == f"duplicate_scraper_fingerprint:{dupe_a.id}"
+    assert result.low_score_suppressed == 1
+    assert result.duplicates_suppressed == 1
+    text = fake_app.bot.send_message.await_args.kwargs["text"]
+    assert "Cleaned discovered: 1 below-threshold, 1 duplicate" in text
+
+
+@pytest.mark.asyncio
 async def test_platform_ingest_job_skipped_when_disabled():
     from unittest.mock import AsyncMock, MagicMock, patch as _patch
     from claw.scheduler.jobs import _platform_ingest_job
@@ -782,7 +1497,7 @@ async def test_scrapers_run_reports_skipped_status():
         mock_settings.telegram_allowed_user_id = 42
         await scrapers_command(update, context)
 
-    msg.edit_text.assert_awaited_with("⚠️ Platform scrape skipped: platform ingest is disabled.")
+    msg.edit_text.assert_awaited_with("⚠️ Scraper run skipped: scraper ingest is disabled.")
 
 
 @pytest.mark.asyncio
@@ -806,7 +1521,9 @@ async def test_scrapers_command_shows_config(db_session):
             "query": "ML_intern*(AI)",
             "location": "Bangalore_(India)",
             "results_per_site": 20,
+            "yc_batch_size": 20,
             "score_threshold": 40.0,
+            "yc_enabled": True,
             "linkedin_enabled": True,
             "indeed_enabled": True,
             "glassdoor_enabled": True,
@@ -838,8 +1555,11 @@ async def test_scrapers_command_shows_config(db_session):
     assert parse_mode == "MarkdownV2"
     assert r"ML\_intern\*\(AI\)" in text
     assert r"Bangalore\_\(India\)" in text
-    assert "40.0" in text
-    assert r"40\.0" not in text
+    assert "YC:" in text
+    assert "YC batch size:" in text
+    assert "JobSpy freshness:" in text
+    assert "JobSpy max pages:" in text
+    assert r"40\.0" in text
 
 
 @pytest.mark.asyncio
@@ -863,7 +1583,9 @@ async def test_scrapers_set_updates_config(db_session):
             "query": "old query",
             "location": "India",
             "results_per_site": 20,
+            "yc_batch_size": 20,
             "score_threshold": 40.0,
+            "yc_enabled": True,
             "linkedin_enabled": True,
             "indeed_enabled": True,
             "glassdoor_enabled": True,
@@ -892,6 +1614,48 @@ async def test_scrapers_set_updates_config(db_session):
         await scrapers_command(update, context)
 
     mock_update.assert_awaited_once_with({"query": "new query"})
+
+
+@pytest.mark.asyncio
+async def test_scrapers_set_replies_to_edited_message(db_session):
+    from unittest.mock import AsyncMock, MagicMock, patch as _patch
+
+    from claw.models import UserProfile
+    from claw.notify.handlers import scrapers_command
+
+    profile = UserProfile(
+        name="Test",
+        year="3rd",
+        college="IIT",
+        preferred_roles=[],
+        preferred_locations=[],
+        excluded_roles=[],
+        skill_keywords=[],
+        startup_themes=[],
+        resume_path="resume/test.yaml",
+        scraper_config={},
+    )
+    db_session.add(profile)
+    await db_session.flush()
+
+    effective_message = MagicMock()
+    effective_message.reply_text = AsyncMock()
+    update = MagicMock()
+    update.effective_user.id = 42
+    update.message = None
+    update.effective_message = effective_message
+    context = _make_context(["set", "naukri_enabled=false"])
+
+    with _patch(
+        "claw.notify.handlers.update_scraper_config",
+        new_callable=AsyncMock,
+        return_value=profile,
+    ) as mock_update, _patch("claw.config.settings") as mock_settings:
+        mock_settings.telegram_allowed_user_id = 42
+        await scrapers_command(update, context)
+
+    mock_update.assert_awaited_once_with({"naukri_enabled": False})
+    effective_message.reply_text.assert_awaited_once_with("✅ Set naukri_enabled = False")
 
 
 @pytest.mark.asyncio

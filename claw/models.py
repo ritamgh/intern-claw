@@ -28,6 +28,7 @@ class JobStage(str, enum.Enum):
     shortlisted = "shortlisted"
     materials_ready = "materials_ready"
     skipped = "skipped"
+    not_scored = "not_scored"
     archived = "archived"
 
 

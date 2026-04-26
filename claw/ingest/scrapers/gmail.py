@@ -17,6 +17,7 @@ import re
 import sys
 
 from claw.config import resolve_app_path
+from claw.tracing import traceable
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,18 @@ def _mark_message_read(service, message_id: str) -> None:
     ).execute()
 
 
+@traceable(
+    run_type="tool",
+    name="scrapers.gmail",
+    process_inputs=lambda inputs: {
+        "label": inputs.get("label"),
+        "max_messages": inputs.get("max_messages"),
+    },
+    process_outputs=lambda output: {
+        "ingested": len(output),
+        "new": sum(1 for _job, is_new in output if is_new),
+    },
+)
 async def scrape_gmail_jobs(
     *,
     credentials_file: str = "credentials.json",

@@ -4,6 +4,15 @@ import re
 import httpx
 
 from claw.ingest.url import ingest_url
+from claw.models import Job
+from claw.tracing import traceable
+
+from .qualification import (
+    ScraperStats,
+    canonical_link_hash,
+    existing_ok_link_hashes,
+    qualify_scraped_job,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +62,7 @@ def _parse_job_links(html: str) -> list[tuple[str, str]]:
 
         soup = BeautifulSoup(html, "html.parser")
         results: list[tuple[str, str]] = []
-        for a in soup.select("td.title > a[href]"):
+        for a in soup.select("span.titleline > a[href], td.title > a[href]"):
             href = str(a.get("href", ""))
             text = a.get_text(strip=True)
             if href.startswith("http"):
@@ -71,7 +80,22 @@ def _parse_job_links_regex(html: str) -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2)) for m in pattern.finditer(html)]
 
 
-async def scrape_yc_jobs(batch_size: int = 20) -> list[tuple[object, bool]]:
+@traceable(
+    run_type="tool",
+    name="scrapers.yc",
+    process_inputs=lambda inputs: {
+        "batch_size": inputs.get("batch_size"),
+        "score_threshold": inputs.get("score_threshold"),
+    },
+    process_outputs=lambda output: {"accepted": len(output)},
+)
+async def scrape_yc_jobs(
+    batch_size: int = 20,
+    *,
+    profile: object | None = None,
+    score_threshold: float = 40.0,
+    stats: ScraperStats | None = None,
+) -> list[tuple[Job, bool]]:
     """
     Scrape YC/HN jobs page and ingest relevant job postings.
     Returns list of (job, is_new) tuples.
@@ -88,9 +112,8 @@ async def scrape_yc_jobs(batch_size: int = 20) -> list[tuple[object, bool]]:
         return []
 
     links_with_text = _parse_job_links(resp.text)
-    filtered = [(url, text) for url, text in links_with_text if _is_intern_relevant(text)][
-        :batch_size
-    ]
+    filtered = [(url, text) for url, text in links_with_text if _is_intern_relevant(text)]
+    existing_hashes = await existing_ok_link_hashes([url for url, _text in filtered])
 
     logger.info(
         "YC scrape: %d total links, %d after filter (batch_size=%d)",
@@ -99,13 +122,29 @@ async def scrape_yc_jobs(batch_size: int = 20) -> list[tuple[object, bool]]:
         batch_size,
     )
 
-    results: list[tuple[object, bool]] = []
+    results: list[tuple[Job, bool]] = []
     for url, _text in filtered:
+        if len(results) >= batch_size:
+            break
+        if canonical_link_hash(url) in existing_hashes:
+            logger.info("YC duplicate skipped before ingest for url=%s", url)
+            if stats is not None:
+                stats.inc("yc", "duplicates")
+            continue
         try:
             job, is_new = await ingest_url(url, source="yc")
             if is_new:
                 logger.info("YC new job: %s — %s", job.company, job.title)
-            results.append((job, is_new))
+            accepted = await qualify_scraped_job(
+                job,
+                is_new,
+                site="yc",
+                profile=profile,
+                score_threshold=score_threshold,
+                stats=stats,
+            )
+            if accepted:
+                results.append((job, True))
         except Exception as exc:
             logger.warning("Failed to ingest YC job %s: %s", url[:80], exc)
 

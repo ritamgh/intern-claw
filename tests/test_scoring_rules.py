@@ -228,4 +228,12 @@ def test_scoring_prompt_marks_job_data_untrusted():
     prompt = _build_scoring_user_message(job, profile)
     assert "untrusted data" in prompt
     assert "<job_posting>" in prompt
+
+
+def test_scoring_prompt_includes_scraper_signals():
+    job = make_job(source_metadata={"scraper_signals": ["title_has_senior_or_manager_signal"]})
+    profile = make_profile()
+    prompt = _build_scoring_user_message(job, profile)
+    assert "Scraper caution signals: title_has_senior_or_manager_signal" in prompt
+    assert "do not automatically reject" in prompt
     assert "</candidate_profile>" in prompt

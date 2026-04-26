@@ -7,7 +7,8 @@ OpenClaw is a Telegram-first internship copilot for finding roles, scoring them,
 ## What It Covers
 
 - `/ingest <url>` and `/ingest_html <text>` for manual intake
-- YC scraping and Gmail recruiter-label intake on a schedule
+- Automated job scraping: YC/HN, LinkedIn, Indeed, Glassdoor, Naukri (configurable)
+- Gmail recruiter-label intake on a schedule
 - Scoring, shortlist, pack generation, apply tracking, and follow-up reminders
 - SQLite backups to `backups/YYYYMMDD.db`
 
@@ -89,9 +90,11 @@ make migrate
 
 - Daily digest: `DIGEST_TIME` in `TIMEZONE`
 - Follow-up scan: every 4 hours
-- YC scan: `09:30`, `14:00`, `20:00` local time
+- Job scrapers: `09:45`, `14:30`, `20:30` local time (YC, LinkedIn, Indeed, Glassdoor, Naukri — runs concurrently)
 - Gmail scan: every 2 hours when `GMAIL_ENABLED=true`
 - Backup: `02:00` local time
+
+Toggle individual scrapers via `/scrapers set <key>=<value>` in Telegram (e.g. `yc_enabled=false`, `naukri_enabled=true`). Use `/scrapers` to see current config and `/scrapers run` to trigger a manual scrape.
 
 ## Gmail Setup
 

@@ -6,6 +6,7 @@ import litellm
 from pydantic import BaseModel
 
 from claw.config import settings
+from claw.tracing import compact_text, configure_langsmith, traceable
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +16,11 @@ T = TypeVar("T", bound=BaseModel)
 
 # Suppress litellm verbose output unless DEBUG
 litellm.suppress_debug_info = settings.log_level != "DEBUG"
+
+if configure_langsmith():
+    callbacks = list(getattr(litellm, "callbacks", []) or [])
+    if "langsmith" not in callbacks:
+        litellm.callbacks = [*callbacks, "langsmith"]
 
 # Pass keys from .env (pydantic-settings doesn't write to os.environ)
 if settings.anthropic_api_key:
@@ -29,6 +35,30 @@ def _provider_family(model: str) -> str:
     if model.startswith(("gpt-", "o")):
         return "openai"
     return "unknown"
+
+
+def _trace_llm_inputs(inputs: dict[str, object]) -> dict[str, object]:
+    messages = inputs.get("messages") or []
+    schema = inputs.get("schema")
+    return {
+        "task": inputs.get("task"),
+        "message_count": len(messages) if isinstance(messages, list) else None,
+        "messages": [
+            {
+                "role": message.get("role"),
+                "content": compact_text(message.get("content"), limit=800),
+            }
+            for message in messages
+            if isinstance(message, dict)
+        ],
+        "schema": getattr(schema, "__name__", None),
+    }
+
+
+def _trace_llm_outputs(output: object) -> dict[str, object]:
+    if isinstance(output, BaseModel):
+        return {"type": type(output).__name__, "fields": sorted(type(output).model_fields)}
+    return {"type": type(output).__name__, "content": compact_text(output, limit=800)}
 
 
 @overload
@@ -50,6 +80,21 @@ async def complete(
 
 
 async def complete(
+    task: TaskTag,
+    *,
+    messages: list[dict],
+    schema: type[BaseModel] | None = None,
+) -> str | BaseModel:
+    return await _complete_traced(task, messages=messages, schema=schema)
+
+
+@traceable(
+    run_type="llm",
+    name="llm.complete",
+    process_inputs=_trace_llm_inputs,
+    process_outputs=_trace_llm_outputs,
+)
+async def _complete_traced(
     task: TaskTag,
     *,
     messages: list[dict],

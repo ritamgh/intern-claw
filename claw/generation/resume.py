@@ -6,6 +6,7 @@ from jinja2 import Environment, FileSystemLoader
 from claw.config import MASTER_RESUME_PATH, resolve_app_path
 from claw.llm import complete
 from claw.schemas import BulletList, Education, Experience, Project, ResumeData
+from claw.tracing import model_summary, traceable
 
 _PROMPTS_DIR = os.path.join(os.path.dirname(__file__), "..", "prompts")
 
@@ -14,6 +15,16 @@ def _jinja_env() -> Environment:
     return Environment(loader=FileSystemLoader(_PROMPTS_DIR))
 
 
+@traceable(
+    run_type="tool",
+    name="generation.load_resume",
+    process_outputs=lambda output: {
+        "name": output.name,
+        "experience_count": len(output.experience),
+        "project_count": len(output.projects),
+        "skill_count": len(output.skills),
+    },
+)
 def load_resume(path: str = str(MASTER_RESUME_PATH)) -> ResumeData:
     resume_path = resolve_app_path(path)
     if resume_path.suffix not in {".yaml", ".yml"}:
@@ -76,6 +87,15 @@ def load_resume(path: str = str(MASTER_RESUME_PATH)) -> ResumeData:
     )
 
 
+@traceable(
+    run_type="chain",
+    name="generation.bullets",
+    process_inputs=lambda inputs: {
+        "job": model_summary(inputs.get("job")),
+        "resume_name": getattr(inputs.get("resume"), "name", None),
+    },
+    process_outputs=lambda output: {"bullet_count": len(output), "bullets": output},
+)
 async def generate_bullets(job, resume: ResumeData) -> list[str]:
     env = _jinja_env()
     system_prompt = env.get_template("resume_bullets.jinja").render(

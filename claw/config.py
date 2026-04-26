@@ -39,9 +39,15 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
 
+    # LangSmith tracing
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = ""
+    langsmith_project: str = "internship-claw"
+    langsmith_endpoint: str = ""
+
     # Model overrides
     model_orchestrate: str = "claude-opus-4-7"
-    model_score_reason: str = "claude-sonnet-4-6"
+    model_score_reason: str = "claude-haiku-4-5-20251001"
     model_extract: str = "gpt-5.4-nano"
     model_summary: str = "gpt-5.4-mini"
     model_bullets: str = "gpt-5.4-mini"
@@ -71,9 +77,11 @@ class Settings(BaseSettings):
     backup_dir: str = "backups"
     backup_keep_days: int = 7
 
-    # Platform scrapers
+    # Job scrapers
     platform_ingest_enabled: bool = True
     platform_score_notify_threshold: float = 40.0
+    platform_jobspy_hours_old: int = 24
+    platform_jobspy_max_pages: int = 10
 
     @field_validator("digest_time")
     @classmethod

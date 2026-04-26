@@ -222,6 +222,24 @@ class TestYCLinkParser:
     </td></tr>
     </table></body></html>
     """
+    _CURRENT_SAMPLE_HTML = """
+    <html><body>
+    <span class="titleline">
+      <a href="https://acme.com/jobs/current-intern">Software Intern at Acme</a>
+    </span>
+    <span class="titleline">
+      <a href="item?id=67890">Launch HN: Hiring interns</a>
+    </span>
+    </body></html>
+    """
+
+    def test_parses_current_titleline_markup(self):
+        from claw.ingest.scrapers.yc import _parse_job_links
+
+        links = _parse_job_links(self._CURRENT_SAMPLE_HTML)
+        urls = [u for u, _ in links]
+        assert "https://acme.com/jobs/current-intern" in urls
+        assert any("news.ycombinator.com/item?id=67890" in u for u in urls)
 
     def test_parses_absolute_links(self):
         from claw.ingest.scrapers.yc import _parse_job_links
@@ -236,6 +254,55 @@ class TestYCLinkParser:
         links = _parse_job_links(self._SAMPLE_HTML)
         urls = [u for u, _ in links]
         assert any("news.ycombinator.com/item?id=12345" in u for u in urls)
+
+
+@pytest.mark.asyncio
+async def test_scrape_yc_jobs_skips_existing_urls_before_ingest():
+    from claw.ingest.scrapers.qualification import canonical_link_hash
+    from claw.ingest.scrapers.yc import scrape_yc_jobs
+
+    html = """
+    <span class="titleline"><a href="https://acme.com/jobs/old">Old Intern</a></span>
+    <span class="titleline"><a href="https://acme.com/jobs/new">New Intern</a></span>
+    """
+
+    class _Response:
+        text = html
+
+        def raise_for_status(self):
+            return None
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, *a, **kw):
+            return _Response()
+
+    fake_job = MagicMock()
+    fake_job.id = "job-new"
+    stats = MagicMock()
+
+    with (
+        patch("claw.ingest.scrapers.yc.httpx.AsyncClient", return_value=_Client()),
+        patch(
+            "claw.ingest.scrapers.yc.existing_ok_link_hashes",
+            new=AsyncMock(return_value={canonical_link_hash("https://acme.com/jobs/old")}),
+        ),
+        patch("claw.ingest.scrapers.yc.ingest_url", new=AsyncMock(return_value=(fake_job, True))) as mock_ingest,
+        patch(
+            "claw.ingest.scrapers.yc.qualify_scraped_job",
+            new=AsyncMock(return_value=True),
+        ),
+    ):
+        results = await scrape_yc_jobs(batch_size=1, stats=stats)
+
+    mock_ingest.assert_awaited_once_with("https://acme.com/jobs/new", source="yc")
+    stats.inc.assert_called_once_with("yc", "duplicates")
+    assert results == [(fake_job, True)]
 
 
 # ── Gmail URL extraction ──────────────────────────────────────────────────────
@@ -498,7 +565,7 @@ async def test_score_and_notify_skips_jobs_with_existing_scores(db_session):
     mock_score_job.assert_not_awaited()
     score_count = await db_session.scalar(select(func.count(Score.id)))
     assert score_count == 1
-    fake_app.bot.send_message.assert_not_awaited()
+    fake_app.bot.send_message.assert_awaited_once()
 
 
 # ── ingest_html de-dup ────────────────────────────────────────────────────────

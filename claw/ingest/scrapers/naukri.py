@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import datetime
 
 import httpx
@@ -6,8 +7,10 @@ import httpx
 from claw.ingest.url import _persist_extracted
 from claw.models import Job
 from claw.schemas import JobExtract
+from claw.tracing import traceable
 
 from .base import ScraperConfig
+from .qualification import ScraperStats, qualify_scraped_job
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +34,25 @@ _SENIOR_SIGNALS = {
     "vp,",
     "vice president",
 }
+_MAX_NAUKRI_TERMS = 6
+
+
+def _naukri_search_terms(query: str) -> list[str]:
+    terms = [
+        term.strip()
+        for term in re.split(r"\s+\bOR\b\s+|[,|]", query, flags=re.IGNORECASE)
+    ]
+    if not terms:
+        terms = [query.strip()]
+
+    cleaned: list[str] = []
+    for term in terms:
+        normalized = re.sub(r"\s+", " ", term).strip(" '\"")
+        if normalized and normalized not in cleaned:
+            cleaned.append(normalized)
+        if len(cleaned) >= _MAX_NAUKRI_TERMS:
+            break
+    return cleaned or ["software intern"]
 
 
 def _is_relevant_title(title: str) -> bool:
@@ -74,45 +96,83 @@ def _parse_job(raw: dict) -> JobExtract:
     )
 
 
-async def scrape_naukri(config: ScraperConfig) -> list[tuple[Job, bool]]:
+@traceable(
+    run_type="tool",
+    name="scrapers.naukri",
+    process_inputs=lambda inputs: {
+        "query": getattr(inputs.get("config"), "query", None),
+        "location": getattr(inputs.get("config"), "location", None),
+        "results_per_site": getattr(inputs.get("config"), "results_per_site", None),
+    },
+    process_outputs=lambda output: {"accepted": len(output)},
+)
+async def scrape_naukri(
+    config: ScraperConfig,
+    *,
+    profile: object | None = None,
+    stats: ScraperStats | None = None,
+) -> list[tuple[Job, bool]]:
     """Scrape Naukri.com via its internal JSON search API."""
-    params = {
-        "noOfResults": config.results_per_site,
-        "urlType": "search_by_key_loc",
-        "searchType": "adv",
-        "keyword": config.query,
-        "location": config.location,
-        "k": config.query,
-        "l": config.location,
-    }
+    results: list[tuple[Job, bool]] = []
+    seen_urls: set[str] = set()
 
     try:
         async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-            resp = await client.get(_NAUKRI_SEARCH_URL, params=params, headers=_NAUKRI_HEADERS)
-            resp.raise_for_status()
-            data = resp.json()
+            for term in _naukri_search_terms(config.query):
+                params = {
+                    "noOfResults": max(config.results_per_site * 3, config.results_per_site),
+                    "urlType": "search_by_key_loc",
+                    "searchType": "adv",
+                    "keyword": term,
+                    "location": config.location,
+                    "k": term,
+                    "l": config.location,
+                }
+                try:
+                    resp = await client.get(
+                        _NAUKRI_SEARCH_URL, params=params, headers=_NAUKRI_HEADERS
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                except httpx.HTTPStatusError as exc:
+                    logger.warning("Naukri search failed for %r: %s", term, exc)
+                    continue
+                except Exception as exc:
+                    logger.warning("Naukri search failed for %r: %s", term, exc)
+                    continue
+
+                for raw in data.get("jobDetails", []):
+                    title = str(raw.get("jobTitle", "") or "")
+                    if not _is_relevant_title(title):
+                        logger.debug("Naukri: skipping senior role: %s", title[:80])
+                        continue
+                    url = raw.get("jdURL", "")
+                    if not url or url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+
+                    try:
+                        extracted = _parse_job(raw)
+                        job, is_new = await _persist_extracted(
+                            extracted, html="", link=url, source="naukri", original_ref=url
+                        )
+                        accepted = await qualify_scraped_job(
+                            job,
+                            is_new,
+                            site="naukri",
+                            profile=profile,
+                            score_threshold=config.score_threshold,
+                            stats=stats,
+                        )
+                        if accepted:
+                            results.append((job, True))
+                    except Exception as exc:
+                        logger.warning("Failed to persist Naukri job %s: %s", url[:80], exc)
+
+                    if len(results) >= config.results_per_site:
+                        return results
     except Exception as exc:
         logger.error("Naukri scrape failed: %s", exc)
-        return []
-
-    job_list = data.get("jobDetails", [])
-    results: list[tuple[Job, bool]] = []
-
-    for raw in job_list:
-        title = str(raw.get("jobTitle", "") or "")
-        if not _is_relevant_title(title):
-            logger.debug("Naukri: skipping senior role: %s", title[:80])
-            continue
-        url = raw.get("jdURL", "")
-        if not url:
-            continue
-        try:
-            extracted = _parse_job(raw)
-            job, is_new = await _persist_extracted(
-                extracted, html="", link=url, source="naukri", original_ref=url
-            )
-            results.append((job, is_new))
-        except Exception as exc:
-            logger.warning("Failed to persist Naukri job %s: %s", url[:80], exc)
+        return results
 
     return results

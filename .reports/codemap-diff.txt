@@ -1,139 +1,125 @@
-CODEMAP UPDATE SUMMARY — Week 4 Platform Scrapers + Job Editing
-Generated: 2026-04-24
-Previous: Week 3 baseline (42 files, 115 tests)
+CODEMAP UPDATE SUMMARY — Handlers Split + Qualification Pipeline
+Generated: 2026-04-25
+Previous: Runtime Hardening + Scraper Unification
 
 === FILES UPDATED ===
 ✓ docs/CODEMAPS/architecture.md
 ✓ docs/CODEMAPS/backend.md
 ✓ docs/CODEMAPS/data.md
 ✓ docs/CODEMAPS/dependencies.md
+✓ docs/ENV.md (+2 jobspy config vars)
 
-=== MAJOR CHANGES (Week 4) ===
+=== MAJOR CHANGES ===
 
-1. ARCHITECTURE.MD (files: 42→48, tokens: ~700→~750)
-   - Added platform_ingest job (interval 6h) to scheduler diagram
-   - Updated Module Boundaries to split ingest/ into sub-packages:
-     * claw/ingest/ (URL, YC, platform, Gmail intake)
-     * claw/ingest/scrapers/ (LinkedIn, Indeed, Glassdoor, Naukri via jobspy)
-   - Added claw/time_utils.py to Key Files section
-   - Updated data flow to show platform scraper path (scrape_all_platforms)
-   - Updated scheduler documentation: 5→6 total jobs
+1. ARCHITECTURE.MD
+   - Notify package: documents full split from monolithic handlers.py
+     into 8+ files (commands_*, ui.py, _compat.py, callbacks.py, etc.)
+   - Scheduler: 5 jobs (YC merged into scraper_ingest)
+   - Observability: _logged_command, _logged_callback, _logged_scheduler_job, error handler
+   - Module Boundaries: ingest/scrapers now documents qualification pipeline
+     (qualify_scraped_job, ScraperConfig, ScraperStats, ScraperResults)
+   - Key Files: added claw/logging.py
 
-2. BACKEND.MD (files: 42→48, tokens: ~800→~850)
-   - Expanded Commands: 13→19 total
-     * NEW /job <id>: Show job details from DB
-     * NEW /note <id> <text>: Add submission notes (SubmissionNoteEntry)
-     * NEW /edit <id> <field> <value>: Mutate EDITABLE_JOB_FIELDS
-     * NEW /snoozed: List snoozed jobs
-     * NEW /unsnooze <id>: Clear snoozed_until
-     * NEW /scrapers: List platform scrapers status
-   - Updated Callback Dispatch: added unsnooze path
-   - Updated LLM Routing: fallback_for() now provider-aware (anthropic vs openai)
+2. BACKEND.MD
+   - Handler Wrappers section: _logged_command (19 cmds), _logged_callback, _log_error
+   - Dependency Injection: _compat.py layer for test mocking
+   - 19 commands mapped to handler files (commands_ingest, commands_jobs, etc.)
+   - Callback Dispatch: updated for draft_outreach, stale query handling
+   - Scraper Architecture: full qualification pipeline flow
+     (dedup → pre-score filter → signal detection → score → threshold gate)
+   - Scraper Noise Cleanup: _suppress_discovered_scraper_noise section
+   - Scoring Pipeline: scraper signals injected as evidence for internship_suitability
+   - Pack Generation Pipeline: parallel asyncio.gather for summary+bullets+outreach
+   - LLM Routing: score_reason now claude-haiku-4-5-20251001
 
-3. DATA.MD (files: 42→48, tokens: ~850→~900)
-   - Added NEW Constants section:
-     * FOLLOWUP_PENDING_STATUSES (from claw.models)
-     * EDITABLE_JOB_FIELDS (from claw.tracker.service)
-   - Updated JobWorkflow diagram:
-     * Added notes field (JSON: SubmissionNoteEntry list)
-     * Added editable fields (title, location, description_snippet)
-     * Added source tracking (url, yc, platform, gmail, html)
-     * Added snoozed_until cleared by unsnooze_job()
-   - Added New Models section:
-     * SubmissionNoteEntry (timestamp, text)
-     * parse_submission_notes(raw: str | None) function
-   - Updated Key Invariants:
-     * #5: unsnooze_job() clears snoozed_until
-     * #5: Fields outside EDITABLE_JOB_FIELDS are immutable post-creation
+3. DATA.MD
+   - JobStage.not_scored added to enum (scraper score failure — no exit transitions)
+   - Dedup Improvements: www. stripping, host-specific tracking params, location normalization
+   - Key Invariants: scraper-sourced auto-skip via qualify_scraped_job / noise cleanup
 
-4. DEPENDENCIES.MD (files: 42→48, tokens: ~500→~550)
-   - Added python-jobspy>=0.1 to Runtime packages
-   - Updated pydantic description: added ScraperConfig
-   - Updated External Services:
-     * NEW: Platform Jobs (LinkedIn, Indeed, Glassdoor, Naukri) via jobspy
-     * NEW: Naukri scraper service
-   - Added Config Settings (Week 4):
-     * platform_ingest_enabled (bool, default=True)
-     * platform_score_notify_threshold (float, default=40.0)
-     * digest_time (str, with field_validator)
-   - Updated test coverage: 115→178 tests (new test_platform_scrapers.py)
-   - Updated apscheduler description: 5→6 jobs
+4. DEPENDENCIES.MD
+   - ScraperConfig Fields: jobspy_hours_old, jobspy_max_pages, yc_enabled, yc_batch_size, country_indeed
+   - Config Settings: platform_jobspy_hours_old, platform_jobspy_max_pages
 
-=== NEW PACKAGE: CLAW/INGEST/SCRAPERS/ ===
+=== NEW FILES ===
 
-Re-export shim: claw/ingest/yc.py now imports from claw/ingest/scrapers/yc.py
+Source:
+  claw/ingest/scrapers/qualification.py  — Core qualification pipeline
+  claw/notify/_compat.py                 — DI layer for test mocking
+  claw/notify/commands_common.py         — Shared _auth()
+  claw/notify/commands_ingest.py         — /ingest, /ingest_html
+  claw/notify/commands_jobs.py           — /top, /list, /job, /snoozed, /unsnooze, /edit, /note, /restore, /status
+  claw/notify/commands_pack.py           — /pack, /apply
+  claw/notify/commands_profile.py        — /start, /help, /profile
+  claw/notify/commands_digest.py         — /followups, /digest
+  claw/notify/commands_scrapers.py       — /scrapers
+  claw/notify/ui.py                      — Keyboards, list filters, helpers
+  claw/tracing.py                        — LangSmith tracing setup
 
-Modules:
-  - base.py: ScraperConfig dataclass
-    * from_profile(profile: object) → ScraperConfig
-    * merged_for_profile(profile, overrides) → ScraperConfig
-    * to_dict(), from_dict() converters
-  - yc.py: YC/HN scraper (moved from parent)
-    * scrape_yc_jobs()
-    * _INTERN_SIGNALS, _SENIOR_SIGNALS constants
-    * _is_intern_relevant(), _parse_job_links*() helpers
-  - jobspy_adapter.py: LinkedIn/Indeed/Glassdoor
-    * scrape_jobspy(config) → dict[str, list[tuple[Job, bool]]]
-    * Returns 'linkedin', 'indeed', 'glassdoor' keys
-  - naukri.py: India job site
-    * scrape_naukri(config) → list[tuple[Job, bool]]
-  - gmail.py: Gmail-specific scrapers
-    * scrape_gmail_jobs()
-  - __init__.py: Public API
-    * scrape_all_platforms(config) → dict[str, list[tuple[Job, bool]]]
-    * scrape_jobspy(), scrape_naukri()
-    * ScraperConfig class
+=== MODIFIED FILES ===
 
-=== NEW UTILITIES ===
+  claw/config.py              — model_score_reason→haiku, +platform_jobspy_* settings
+  claw/models.py              — +JobStage.not_scored enum value
+  claw/ingest/url.py          — canonicalize_url strips www. + host params; location normalization
+  claw/scoring/rules.py       — Scraper signal injection for internship_suitability
+  claw/scheduler/jobs.py      — _suppress_discovered_scraper_noise, re-use existing scores
+  claw/ingest/scrapers/base.py      — ScraperConfig: +jobspy_hours_old, jobspy_max_pages, yc_*, country_indeed
+  claw/ingest/scrapers/__init__.py   — profile kwarg, ScraperResults return, YC integrated
+  claw/notify/handlers.py     — Re-export facade only (imports from split modules)
+  claw/notify/callbacks.py    — Import from ui, stale query handling
+  claw/notify/telegram_app.py — _logged_command, _logged_callback, _log_error wrappers
+  claw/logging.py              — structlog config, PII redaction, httpx/httpcore suppression
+  claw/llm.py                  — LangSmith tracing integration
+  claw/main.py                 — Tracing init on startup
+  claw/generation/*.py         — Tracing decorators on generate functions
+  migrations/env.py            — Guard against double fileConfig
+  tests/*.py                   — Tests for new modules
 
-claw/time_utils.py (new module):
-  - utc_now() → datetime: Current time in UTC
-  - ensure_utc(value: datetime | None) → datetime | None: Convert to UTC or return None
+=== ARCHITECTURE CHANGES ===
 
-Used by claw/notify/callbacks.py for timestamp handling.
+1. Handlers.py split into 8+ domain-specific modules
+   - Was: monolithic handlers.py with all 19 commands
+   - Now: commands_common, commands_ingest, commands_jobs, commands_pack,
+          commands_profile, commands_digest, commands_scrapers, ui.py
+   - handlers.py = re-export facade for backward compat
+   - _compat.py = DI layer (checks module attrs for test injection)
 
-=== NEW TRAITS/CONSTANTS ===
+2. Qualification pipeline for scraped jobs
+   - New file: claw/ingest/scrapers/qualification.py
+   - qualify_scraped_job(): dedup → pre-score filter → signal detect → score → threshold
+   - ScraperStats: per-site counters (accepted, duplicates, pre_filtered, signaled, etc.)
+   - ScraperResults: dict subclass with attached stats
 
-claw/models.py:
-  - FOLLOWUP_PENDING_STATUSES: Tuple of statuses (submitted, waiting_reply, followup_1_sent, followup_2_sent)
+3. Scraper signal injection
+   - Senior/manager keywords detected in titles
+   - Signals stored in job.source_metadata["scraper_signals"]
+   - Injected into LLM scoring prompt as evidence for internship_suitability
 
-claw/tracker/service.py:
-  - EDITABLE_JOB_FIELDS: Set of mutable fields {title, location, description_snippet}
-  - unsnooze_job(job_id: str) → JobWorkflow: Clear snoozed_until, return updated workflow
+4. Canonical URL + fingerprint improvements
+   - www. prefix stripped in canonicalize_url()
+   - Host-specific tracking params removed (e.g. LinkedIn "position")
+   - Location normalization in fingerprints (remote collapse, city aliases)
 
-claw/schemas.py:
-  - SubmissionNoteEntry: Pydantic model with timestamp (ISO8601), text (str)
-  - parse_submission_notes(raw: str | None) → list[SubmissionNoteEntry]: JSON parser
+5. Scraper noise cleanup
+   - _suppress_discovered_scraper_noise() runs after every ingest
+   - Moves low-score scraper discovered jobs to skipped
+   - Deduplicates by fingerprint, keeping highest-scored
 
-=== TOKEN BUDGET IMPACT (Week 4 vs Week 3) ===
+=== DOCUMENTATION CHANGES ===
 
-Total tokens across 4 codemaps:
-  - Week 3 baseline: ~2,850 tokens
-  - Week 4 updated: ~3,050 tokens
-  - Delta: +200 tokens (~7% growth)
+Updated:
+  docs/ENV.md — +PLATFORM_JOBSPY_HOURS_OLD, +PLATFORM_JOBSPY_MAX_PAGES
+  .env.example — already current (externally updated)
+  README.md — already current (scheduler section, /scrapers toggle docs)
 
-Per file:
-  - architecture.md: ~700→~750 (+50)
-  - backend.md: ~800→~850 (+50)
-  - data.md: ~850→~900 (+50)
-  - dependencies.md: ~500→~550 (+50)
-
-All files remain well under 1000 token limit.
+Skipped:
+  docs/CONTRIBUTING.md — does not exist; not created (skill rule: don't create unprompted)
+  docs/RUNBOOK.md — does not exist; not created (skill rule: don't create unprompted)
 
 === VALIDATION ===
-✓ All file paths verified to exist in codebase
-✓ All function signatures cross-referenced with actual code
-✓ New modules (time_utils, scrapers/) verified
-✓ Config validators tested through pydantic-settings
-✓ Command count: 19/19 verified in telegram_app.py register_handler calls
-✓ Constant definitions matched against source files
-✓ Test count: 178 verified by test file expansion
-✓ Scheduler jobs: 6/6 verified (digest, followup, yc, platform, gmail, backup)
-✓ Imports verified: callbacks.py→time_utils, tracker.service imports consistent
-
-=== BACKWARD COMPATIBILITY ===
-✓ All changes are additive (new commands, new fields, new jobs)
-✓ Re-export shim maintains backward compatibility for yc.py imports
-✓ Callback dispatch includes legacy path (action:payload format)
-✓ No breaking changes to existing data model (only additions)
-✓ ScraperConfig defaults allow gradual platform enablement
+✓ config.py fields ↔ ENV.md ↔ .env.example all in sync
+✓ 19 commands verified against telegram_app.py registrations
+✓ ScraperConfig fields match base.py __post_init__ and from_profile
+✓ JobStage.not_scored in models.py + VALID_TRANSITIONS in data.md
+✓ Qualification pipeline flow verified in qualification.py
+✓ Handler split verified: handlers.py re-exports from all command modules

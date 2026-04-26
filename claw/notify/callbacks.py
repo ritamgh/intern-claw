@@ -22,7 +22,7 @@ from claw.models import (
     UserProfile,
 )
 from claw.notify.formatting import _escape, pack_card
-from claw.notify.handlers import (
+from claw.notify.ui import (
     _job_keyboard,
     _list_filter_keyboard,
     _normalize_list_filter,
@@ -330,11 +330,19 @@ async def _dispatch_legacy(query, action: str, payload: str) -> None:
 
     if action == "list_filter":
         selected_filter = _normalize_list_filter(payload)
-        await query.edit_message_text(
-            f"Choose a list filter. Current: {selected_filter.replace('_', ' ').title()}",
+        try:
+            await query.edit_message_text(
+                f"Selected: {selected_filter.replace('_', ' ').title()}",
+                reply_markup=_list_filter_keyboard(selected_filter),
+            )
+        except BadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise
+        await _send_list_results(query.message.reply_text, selected_filter)
+        await query.message.reply_text(
+            f"Choose another list filter. Current: {selected_filter.replace('_', ' ').title()}",
             reply_markup=_list_filter_keyboard(selected_filter),
         )
-        await _send_list_results(query.message.reply_text, selected_filter)
         return
 
     if action in {"apply_confirm", "reseed_confirm"}:
@@ -404,7 +412,18 @@ async def dispatch_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     query = update.callback_query
-    await query.answer()
+    if query is None:
+        return
+
+    try:
+        await query.answer()
+    except BadRequest as exc:
+        message = str(exc).lower()
+        if "query is too old" in message or "query id is invalid" in message:
+            logger.info("callback_ack_skipped reason=stale_or_invalid_query")
+        else:
+            raise
+
     data: str = query.data or ""
 
     try:

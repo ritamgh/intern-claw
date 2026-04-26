@@ -1,4 +1,4 @@
-<!-- Generated: 2026-04-24 | Files scanned: 48 | Token estimate: ~550 -->
+<!-- Generated: 2026-04-25 | Files scanned: 61 | Token estimate: ~650 -->
 
 # Dependencies
 
@@ -15,13 +15,13 @@
 | pydantic-settings | >=2.3 | Settings from .env + digest_time validator |
 | httpx | >=0.27 | HTTP client (fetching job pages, YC scraping, platform scrapers) |
 | trafilatura | >=1.9 | HTML → text extraction |
-| rapidfuzz | >=3.9 | Fuzzy string matching (skill overlap) |
-| apscheduler | >=3.10,<4 | Scheduled jobs (6: digest, follow-ups, YC, platform, Gmail, backup) |
+| rapidfuzz | >=3.9 | Fuzzy string matching (skill overlap, job lookup) |
+| apscheduler | >=3.10,<4 | Scheduled jobs (5: digest, follow-ups, scrapers, Gmail, backup) |
 | structlog | >=24.1 | Structured logging |
 | jinja2 | >=3.1 | Prompt templates (5 templates in claw/prompts/) |
 | pyyaml | >=6.0 | Resume YAML parsing, profile YAML |
 | python-dotenv | >=1.0 | .env loading |
-| python-jobspy | >=0.1 | **NEW** LinkedIn/Indeed/Glassdoor scraper adapter |
+| python-jobspy | >=0.1 | LinkedIn/Indeed/Glassdoor scraper adapter |
 | beautifulsoup4 | (optional) | YC job page HTML parsing (fallback: regex) |
 | google-api-python-client | (optional) | Gmail API client (if gmail_enabled=true) |
 | google-auth-oauthlib | (optional) | Gmail OAuth 2.0 flow |
@@ -30,7 +30,7 @@
 
 | Tool | Purpose |
 |------|---------|
-| pytest + pytest-asyncio | Testing (asyncio_mode=auto), 178 tests (was 115) |
+| pytest + pytest-asyncio | Testing (asyncio_mode=auto) |
 | ruff | Formatter + linter (target py312) |
 | mypy | Type checking (strict) |
 | alembic | Schema migrations |
@@ -40,11 +40,11 @@
 | Service | Purpose | Auth | Added |
 |---------|---------|------|-------|
 | Telegram Bot API | User interaction | `TELEGRAM_TOKEN` | — |
-| Anthropic API | Claude LLM (orchestrate, score_reason) | `ANTHROPIC_API_KEY` | — |
+| Anthropic API | Claude LLM (orchestrate) | `ANTHROPIC_API_KEY` | — |
 | OpenAI API | GPT LLM (extract, summary, bullets, outreach) | `OPENAI_API_KEY` | — |
 | YC/HN Jobs | Job posting scraper | (public, no auth) | Week 3 |
-| Platform Jobs (jobspy) | **NEW** LinkedIn, Indeed, Glassdoor scraper | (public, no auth) | Week 4 |
-| Naukri | **NEW** India job site scraper | (public, no auth) | Week 4 |
+| LinkedIn/Indeed/Glassdoor | Job scraper via python-jobspy | (public, no auth) | Week 4 |
+| Naukri | India job site scraper | (public, no auth) | Week 4 |
 | Gmail API | Recruiter email scanner | OAuth 2.0 | Week 3 |
 | Google Cloud | Gmail OAuth provider | `credentials.json`, `token.json` | Week 3 |
 
@@ -60,15 +60,35 @@
 | `outreach_followup.jinja` | company, title, name, days_since |
 | `outreach_thankyou.jinja` | company, title, name |
 
-## Config Settings (Week 4 additions)
+## ScraperConfig Fields
+
+| Field | Type | Default | Purpose |
+|-------|------|---------|---------|
+| `query` | str | built from profile roles + defaults | Search query for all scrapers |
+| `location` | str | first preferred_location or "India" | Location filter for all scrapers |
+| `results_per_site` | int | 20 | Max accepted results per site (after qualification) |
+| `yc_batch_size` | int | 20 (from settings) | Max jobs per YC scan |
+| `yc_enabled` | bool | True (from settings) | Enable YC/HN scraping |
+| `score_threshold` | float | 40.0 | Minimum score to accept/notify |
+| `jobspy_hours_old` | int \| None | 24 (from settings) | Filter jobspy results by freshness |
+| `jobspy_max_pages` | int | 10 (from settings) | Max pagination pages for jobspy |
+| `country_indeed` | str \| None | auto-detected | Indeed country code (auto from location) |
+| `linkedin_enabled` | bool | True | Enable LinkedIn |
+| `indeed_enabled` | bool | True | Enable Indeed |
+| `glassdoor_enabled` | bool | True | Enable Glassdoor |
+| `naukri_enabled` | bool | True | Enable Naukri |
+
+## Config Settings
 
 | Setting | Type | Default | Purpose |
 |---------|------|---------|---------|
 | `yc_ingest_enabled` | bool | True | Enable YC/HN scraping |
 | `yc_batch_size` | int | 20 | Max jobs to fetch per YC scan |
 | `yc_score_notify_threshold` | float | 40.0 | Minimum score to notify user |
-| `platform_ingest_enabled` | bool | True | **NEW** Enable LinkedIn/Indeed/Glassdoor/Naukri scraping |
-| `platform_score_notify_threshold` | float | 40.0 | **NEW** Minimum score to notify user for platform jobs |
+| `platform_ingest_enabled` | bool | True | Master switch for all job scrapers |
+| `platform_score_notify_threshold` | float | 40.0 | Minimum score to notify for scraper jobs |
+| `platform_jobspy_hours_old` | int | 24 | Filter jobspy by posting freshness |
+| `platform_jobspy_max_pages` | int | 10 | Max pagination depth for jobspy |
 | `gmail_enabled` | bool | False | Enable Gmail recruiter scanning |
 | `gmail_credentials_file` | str | credentials.json | Google OAuth credentials path |
 | `gmail_token_file` | str | token.json | Google OAuth token cache |

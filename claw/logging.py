@@ -22,7 +22,15 @@ def _redact_pii(_, __, event_dict: dict) -> dict:
 
 def configure_logging():
     level = getattr(logging, settings.log_level)
-    logging.basicConfig(format="%(message)s", level=level)
+    logging.basicConfig(
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        datefmt="%H:%M:%S",
+        level=level,
+        force=True,
+    )
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     structlog.configure(
         processors=[

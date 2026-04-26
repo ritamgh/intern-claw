@@ -6,10 +6,12 @@ from claw.db import ensure_database_schema
 from claw.logging import configure_logging
 from claw.notify.telegram_app import build_application
 from claw.scheduler.jobs import build_scheduler
+from claw.tracing import configure_langsmith, traceable
 
 logger = logging.getLogger(__name__)
 
 
+@traceable(run_type="chain", name="app.run")
 async def _run():
     app = build_application()
     scheduler = build_scheduler(app)
@@ -38,6 +40,7 @@ async def _run():
 
 def main():
     configure_logging()
+    configure_langsmith()
     ensure_database_schema()
     asyncio.run(_run())
 

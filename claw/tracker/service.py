@@ -19,6 +19,7 @@ from claw.models import (
 )
 from claw.schemas import SubmissionNoteEntry, parse_submission_notes
 from claw.time_utils import ensure_utc, utc_now
+from claw.tracing import model_summary, traceable
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,37 @@ EDITABLE_JOB_FIELDS = {
 }
 
 
+def _trace_transition_inputs(inputs: dict[str, object]) -> dict[str, object]:
+    new_stage = inputs.get("new_stage")
+    return {
+        "job_id": inputs.get("job_id"),
+        "new_stage": getattr(new_stage, "value", new_stage),
+        "reason": inputs.get("reason"),
+    }
+
+
+def _trace_status_inputs(inputs: dict[str, object]) -> dict[str, object]:
+    new_status = inputs.get("new_status")
+    return {
+        "job_id": inputs.get("job_id"),
+        "new_status": getattr(new_status, "value", new_status),
+    }
+
+
+def _trace_payload_inputs(inputs: dict[str, object]) -> dict[str, object]:
+    payload = inputs.get("payload")
+    return {
+        "action_type": getattr(inputs.get("action_type"), "value", inputs.get("action_type")),
+        "payload_keys": sorted(payload) if isinstance(payload, dict) else [],
+        "callback_action": payload.get("callback_action") if isinstance(payload, dict) else None,
+        "job_id": payload.get("job_id") if isinstance(payload, dict) else None,
+    }
+
+
+def _trace_model_output(output: object) -> dict[str, object]:
+    return model_summary(output)
+
+
 def _safe_job_edit_value(field: str, value) -> str | bool | None:
     if isinstance(value, datetime):
         return value.isoformat()
@@ -65,6 +97,12 @@ def _safe_job_edit_value(field: str, value) -> str | bool | None:
     return value
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.transition_stage",
+    process_inputs=_trace_transition_inputs,
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def transition_stage(job_id: str, new_stage: JobStage, *, reason: str = "") -> JobWorkflow:
     async with get_session() as session:
@@ -99,6 +137,11 @@ async def transition_stage(job_id: str, new_stage: JobStage, *, reason: str = ""
         return wf
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.snooze_job",
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def snooze_job(job_id: str, days: int = 3) -> JobWorkflow:
     async with get_session() as session:
@@ -113,6 +156,11 @@ async def snooze_job(job_id: str, days: int = 3) -> JobWorkflow:
         return wf
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.unsnooze_job",
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def unsnooze_job(job_id: str) -> JobWorkflow:
     async with get_session() as session:
@@ -126,6 +174,11 @@ async def unsnooze_job(job_id: str) -> JobWorkflow:
         return wf
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.create_submission",
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def create_submission(job_id: str, follow_up_days: int = 6) -> Submission:
     async with get_session() as session:
@@ -156,6 +209,12 @@ async def create_submission(job_id: str, follow_up_days: int = 6) -> Submission:
         return sub
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.create_pending_action",
+    process_inputs=_trace_payload_inputs,
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def create_pending_action(action_type: ActionType, payload: dict) -> PendingAction:
     async with get_session() as session:
@@ -178,6 +237,11 @@ async def create_pending_action(action_type: ActionType, payload: dict) -> Pendi
         return action
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.resolve_pending_action",
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def resolve_pending_action(action_id: str, outcome: str) -> PendingAction | None:
     async with get_session() as session:
@@ -198,6 +262,12 @@ async def resolve_pending_action(action_id: str, outcome: str) -> PendingAction 
         return action
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.update_submission_status",
+    process_inputs=_trace_status_inputs,
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def update_submission_status(job_id: str, new_status: SubmissionStatus) -> Submission:
     async with get_session() as session:
@@ -234,6 +304,15 @@ async def update_submission_status(job_id: str, new_status: SubmissionStatus) ->
         return sub
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.append_submission_note",
+    process_inputs=lambda inputs: {
+        "job_id": inputs.get("job_id"),
+        "text_chars": len(inputs.get("text") or ""),
+    },
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def append_submission_note(job_id: str, text: str) -> Submission:
     async with get_session() as session:
@@ -258,6 +337,16 @@ async def append_submission_note(job_id: str, text: str) -> Submission:
         return sub
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.update_job_field",
+    process_inputs=lambda inputs: {
+        "job_id": inputs.get("job_id"),
+        "field": inputs.get("field"),
+        "value_type": type(inputs.get("value")).__name__,
+    },
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def update_job_field(job_id: str, field: str, value) -> Job:
     if field not in EDITABLE_JOB_FIELDS:
@@ -334,9 +423,9 @@ def _validate_scraper_updates(updates: dict[str, object]) -> dict[str, object]:
             if not isinstance(value, str):
                 raise ValueError(f"{key} must be a string")
             validated[key] = value
-        elif key == "results_per_site":
+        elif key in {"results_per_site", "yc_batch_size", "jobspy_hours_old", "jobspy_max_pages"}:
             if isinstance(value, bool) or not isinstance(value, int):
-                raise ValueError("results_per_site must be an integer")
+                raise ValueError(f"{key} must be an integer")
             validated[key] = value
         elif key == "score_threshold":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -350,6 +439,16 @@ def _validate_scraper_updates(updates: dict[str, object]) -> dict[str, object]:
     return validated
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.update_scraper_config",
+    process_inputs=lambda inputs: {
+        "keys": sorted(inputs.get("updates", {}))
+        if isinstance(inputs.get("updates"), dict)
+        else []
+    },
+    process_outputs=_trace_model_output,
+)
 @retry_on_lock()
 async def update_scraper_config(updates: dict) -> UserProfile:
     from claw.ingest.scrapers.base import ScraperConfig
@@ -366,6 +465,18 @@ async def update_scraper_config(updates: dict) -> UserProfile:
         return profile
 
 
+@traceable(
+    run_type="tool",
+    name="tracker.log_event",
+    process_inputs=lambda inputs: {
+        "action": inputs.get("action"),
+        "job_id": inputs.get("job_id"),
+        "detail_keys": sorted(inputs.get("details", {}))
+        if isinstance(inputs.get("details"), dict)
+        else [],
+    },
+    process_outputs=lambda _output: {},
+)
 @retry_on_lock()
 async def log_event(action: str, *, job_id: str | None = None, details: dict | None = None):
     async with get_session() as session:

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from telegram.error import BadRequest
 
 
 def _make_update(user_id=12345):
@@ -432,14 +433,62 @@ async def test_list_command_shows_filter_buttons():
         mock_settings.telegram_allowed_user_id = 12345
         await list_command(update, context)
 
-    assert update.message.reply_text.await_count == 2
+    assert update.message.reply_text.await_count == 1
     first_call = update.message.reply_text.await_args_list[0]
+    assert first_call.args[0] == "Choose a list filter."
     first_markup = first_call.kwargs["reply_markup"]
     callback_ids = [button.callback_data for row in first_markup.inline_keyboard for button in row]
     assert "list_filter:discovered" in callback_ids
     assert "list_filter:submitted" in callback_ids
-    second_text = update.message.reply_text.await_args_list[1].args[0]
-    assert "No jobs" in second_text
+    assert "list_filter:not_scored" not in callback_ids
+    assert all(not button.text.startswith("• ") for row in first_markup.inline_keyboard for button in row)
+
+
+@pytest.mark.asyncio
+async def test_list_command_with_filter_sends_results_then_bottom_selector():
+    from claw.notify.handlers import list_command
+
+    update = _make_update()
+    context = _make_context(args=["submitted"])
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers._send_list_results", new=AsyncMock()) as mock_send,
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await list_command(update, context)
+
+    mock_send.assert_awaited_once_with(update.message.reply_text, "submitted")
+    assert update.message.reply_text.await_count == 1
+    selector_call = update.message.reply_text.await_args_list[0]
+    assert selector_call.args[0] == "Choose another list filter. Current: Submitted"
+    callback_ids = [
+        button.callback_data
+        for row in selector_call.kwargs["reply_markup"].inline_keyboard
+        for button in row
+    ]
+    assert "list_filter:submitted" in callback_ids
+
+
+@pytest.mark.asyncio
+async def test_list_command_accepts_not_scored_filter_without_button():
+    from claw.notify.handlers import list_command
+
+    update = _make_update()
+    context = _make_context(args=["not_scored"])
+
+    with (
+        patch("claw.notify.handlers.settings") as mock_settings,
+        patch("claw.notify.handlers._send_list_results", new=AsyncMock()) as mock_send,
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        await list_command(update, context)
+
+    mock_send.assert_awaited_once()
+    assert mock_send.await_args.args[1] == "not_scored"
+    markup = update.message.reply_text.await_args.kwargs["reply_markup"]
+    callback_ids = [button.callback_data for row in markup.inline_keyboard for button in row]
+    assert "list_filter:not_scored" not in callback_ids
 
 
 @pytest.mark.asyncio
@@ -488,9 +537,114 @@ async def test_send_list_results_materials_ready_shows_saved_pack():
 
     reply_text.assert_awaited_once()
     text = reply_text.await_args.args[0]
-    assert "Great match for LLM work" in text
-    assert "Built X" in text
-    assert "Hi team" in text
+    assert "Acme" in text
+    assert "ML Intern" in text
+    assert "82" in text
+
+
+@pytest.mark.asyncio
+async def test_send_list_results_releases_session_before_pending_buttons():
+    from claw.notify.handlers import _send_list_results
+
+    reply_text = AsyncMock()
+    session_closed = False
+    job = SimpleNamespace(
+        id="job-1",
+        company="Acme",
+        title="ML Intern",
+        location="Remote",
+        link="https://example.com/job-1",
+    )
+    score = SimpleNamespace(
+        total=82.0,
+        skill_match=30.0,
+        preference=18.0,
+        internship_suitability=20.0,
+        ease_of_application=6.0,
+        freshness=5.0,
+        referral_potential=3.0,
+        reasoning="Strong fit",
+    )
+    workflow = SimpleNamespace(
+        stage="materials_ready",
+        snoozed_until=None,
+        notes="",
+    )
+
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.all = MagicMock(return_value=[(job, score, workflow)])
+    mock_session.execute = AsyncMock(return_value=mock_result)
+
+    class _FakeGS:
+        async def __aenter__(self):
+            return mock_session
+
+        async def __aexit__(self, *args):
+            nonlocal session_closed
+            session_closed = True
+
+    async def fake_create_pending_action(*args, **kwargs):
+        assert session_closed
+        return SimpleNamespace(id="pending-action")
+
+    with (
+        patch("claw.notify.handlers.get_session", return_value=_FakeGS()),
+        patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(side_effect=fake_create_pending_action),
+        ),
+    ):
+        await _send_list_results(reply_text, "materials_ready")
+
+    reply_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_send_list_results_submitted_uses_job_action_keyboard():
+    from claw.notify.handlers import _send_list_results
+
+    reply_text = AsyncMock()
+    job = SimpleNamespace(
+        id="job-1",
+        company="Crossing Hurdles",
+        title="ML Engineer",
+        location="Remote",
+        link="https://example.com/job-1",
+    )
+    submission = SimpleNamespace(
+        status="submitted",
+        follow_up_due=datetime(2026, 4, 29, tzinfo=timezone.utc),
+        notes="",
+    )
+    workflow = SimpleNamespace(snoozed_until=None)
+
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=False)
+    mock_result = MagicMock()
+    mock_result.all = MagicMock(return_value=[(job, submission, workflow)])
+    mock_session.execute = AsyncMock(return_value=mock_result)
+
+    with (
+        patch("claw.notify.handlers.get_session", return_value=mock_session),
+        patch(
+            "claw.notify.handlers.create_pending_action",
+            new=AsyncMock(return_value=SimpleNamespace(id="pending-followup")),
+        ),
+    ):
+        await _send_list_results(reply_text, "submitted")
+
+    reply_text.assert_awaited_once()
+    call = reply_text.await_args
+    assert call.kwargs["parse_mode"] == "MarkdownV2"
+    keyboard = call.kwargs["reply_markup"]
+    callback_ids = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+    assert f"sub_status:{job.id}:waiting_reply" in callback_ids
+    assert f"sub_status:{job.id}:followup_1_sent" in callback_ids
+    assert f"sub_status:{job.id}:interviewing" in callback_ids
+    assert f"sub_status:{job.id}:rejected" in callback_ids
+    assert "pending-followup" in callback_ids
 
 
 def test_build_scheduler_returns_scheduler():
@@ -504,12 +658,12 @@ def test_build_scheduler_returns_scheduler():
     job_ids = [job.id for job in scheduler.get_jobs()]
     assert "daily_digest" in job_ids
     assert "followup_scan" in job_ids
-    assert "yc_ingest_0930" in job_ids
-    assert "yc_ingest_1400" in job_ids
-    assert "yc_ingest_2000" in job_ids
-    assert str(scheduler.get_job("yc_ingest_0930").trigger) == "cron[hour='9', minute='30']"
-    assert str(scheduler.get_job("yc_ingest_1400").trigger) == "cron[hour='14', minute='0']"
-    assert str(scheduler.get_job("yc_ingest_2000").trigger) == "cron[hour='20', minute='0']"
+    assert "yc_ingest_0930" not in job_ids
+    assert "yc_ingest_1400" not in job_ids
+    assert "yc_ingest_2000" not in job_ids
+    assert "platform_ingest_0945" in job_ids
+    assert "platform_ingest_1430" in job_ids
+    assert "platform_ingest_2030" in job_ids
     if scheduler.running:
         scheduler.shutdown(wait=False)
 
@@ -579,7 +733,37 @@ async def test_dispatch_callback_list_filter():
 
     update.callback_query.answer.assert_called_once()
     update.callback_query.edit_message_text.assert_called_once()
+    assert update.callback_query.edit_message_text.call_args.args[0] == "Selected: Submitted"
     mock_send.assert_awaited_once()
+    update.callback_query.message.reply_text.assert_awaited_once()
+    assert update.callback_query.message.reply_text.call_args.args[0] == (
+        "Choose another list filter. Current: Submitted"
+    )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_callback_ignores_stale_query_answer():
+    from claw.notify.callbacks import dispatch_callback
+
+    update = _make_callback_update(data="list_filter:submitted")
+    update.callback_query.answer = AsyncMock(
+        side_effect=BadRequest("Query is too old and response timeout expired or query id is invalid")
+    )
+    update.callback_query.message = MagicMock(reply_text=AsyncMock())
+    context = _make_context()
+
+    with (
+        patch("claw.notify.callbacks.settings") as mock_settings,
+        patch("claw.notify.callbacks._send_list_results", new=AsyncMock()) as mock_send,
+    ):
+        mock_settings.telegram_allowed_user_id = 12345
+        mock_settings.follow_up_days = 6
+        await dispatch_callback(update, context)
+
+    update.callback_query.answer.assert_awaited_once()
+    update.callback_query.edit_message_text.assert_awaited_once()
+    mock_send.assert_awaited_once()
+    update.callback_query.message.reply_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio

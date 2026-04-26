@@ -60,6 +60,11 @@ def test_fallback_for_score_reason_stays_on_anthropic():
     assert settings.fallback_for("score_reason").startswith("claude")
 
 
+def test_score_reason_defaults_to_haiku():
+    settings = _settings()
+    assert settings.model_for("score_reason") == "claude-haiku-4-5-20251001"
+
+
 @pytest.mark.asyncio
 async def test_complete_uses_provider_safe_fallback_for_schema_tasks():
     import claw.llm as llm
